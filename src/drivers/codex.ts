@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EventHub } from "./events";
 import { JsonRpcPeer, type RequestId } from "./jsonrpc";
 import type {
   AgentEvent,
@@ -83,7 +84,7 @@ const approvalKey = (id: RequestId): string => JSON.stringify(id);
 
 export class CodexSession implements AgentSession {
   readonly vendor = "codex" as const;
-  private readonly listeners = new Set<AgentEventListener>();
+  private readonly events = new EventHub();
   private readonly approvals = new Map<string, PendingApproval>();
   private peer: JsonRpcPeer | undefined;
   private threadId: string | undefined;
@@ -106,8 +107,7 @@ export class CodexSession implements AgentSession {
   }
 
   onEvent(listener: AgentEventListener): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return this.events.on(listener);
   }
 
   async start(): Promise<void> {
@@ -331,27 +331,7 @@ export class CodexSession implements AgentSession {
   }
 
   private emit(event: AgentEvent): void {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(event);
-      } catch (error) {
-        this.reportListenerFailure(listener, error);
-      }
-    }
-  }
-
-  // One bad listener must not stop the reader. The others hear about it; the failing one does not.
-  private reportListenerFailure(failed: AgentEventListener, error: unknown): void {
-    const reason = error instanceof Error ? error.message : String(error);
-    const report: AgentEvent = { type: "error", message: `Event listener threw: ${reason}` };
-    for (const listener of [...this.listeners]) {
-      if (listener === failed) continue;
-      try {
-        listener(report);
-      } catch (second) {
-        console.error("baton: an event listener threw while handling a listener failure", second);
-      }
-    }
+    this.events.emit(event);
   }
 
   private requirePeer(): JsonRpcPeer {
