@@ -12,7 +12,7 @@ export const SECTION_END = "<!-- baton:end -->";
 export const AGENT_SECTION = `${SECTION_START}
 ## Baton (working with other agents)
 
-This repo uses Baton to hand work between agents (Claude Code, Codex) and to keep score. Baton never runs you; the person does.
+This repo uses Baton to hand work between agents (Claude Code, Codex) and to keep score. Baton starts an agent only when the person asks.
 
 - **If the person points you at a packet** (\`.baton/handoffs/h-N.md\`): run \`baton handoff read h-N\`. Read the "Changes ... since the last revision" block first: it is the person's redline. Never retry anything listed in \`dead_ends\`.
 - **Run tests through Baton:** \`baton test -- <your test command>\`, so the result is recorded against this commit and your session.
