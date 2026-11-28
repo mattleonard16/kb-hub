@@ -20,15 +20,9 @@ type Env = Record<string, string | undefined>;
 const nonEmpty = (v: string | undefined): string | undefined => (v?.trim() ? v.trim() : undefined);
 
 export function detectIdentity(env: Env = process.env): Identity {
-  if (env.CLAUDECODE === "1" || nonEmpty(env.CLAUDE_CODE_SESSION_ID)) {
-    return {
-      vendor: "claude-code",
-      model: nonEmpty(env.ANTHROPIC_MODEL) ?? UNKNOWN,
-      session_id: nonEmpty(env.CLAUDE_CODE_SESSION_ID) ?? UNKNOWN,
-      cli_version: nonEmpty(env.CLAUDE_CODE_VERSION) ?? null,
-      agent: true,
-    };
-  }
+  // Codex is checked first. A Claude Code session that starts Codex passes its own variables
+  // down, so both signals are present and Codex is the one running the command. The reverse
+  // (Codex starts Claude Code) looks the same in the env and is recorded as Codex.
   const codexSession = nonEmpty(env.CODEX_THREAD_ID) ?? nonEmpty(env.CODEX_SESSION_ID);
   if (codexSession || nonEmpty(env.CODEX_SANDBOX) || nonEmpty(env.CODEX_MANAGED_BY_NPM)) {
     return {
@@ -36,6 +30,15 @@ export function detectIdentity(env: Env = process.env): Identity {
       model: nonEmpty(env.CODEX_MODEL) ?? UNKNOWN,
       session_id: codexSession ?? UNKNOWN,
       cli_version: null,
+      agent: true,
+    };
+  }
+  if (env.CLAUDECODE === "1" || nonEmpty(env.CLAUDE_CODE_SESSION_ID)) {
+    return {
+      vendor: "claude-code",
+      model: nonEmpty(env.ANTHROPIC_MODEL) ?? UNKNOWN,
+      session_id: nonEmpty(env.CLAUDE_CODE_SESSION_ID) ?? UNKNOWN,
+      cli_version: nonEmpty(env.CLAUDE_CODE_VERSION) ?? null,
       agent: true,
     };
   }

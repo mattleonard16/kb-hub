@@ -55,6 +55,16 @@ describe("detectIdentity", () => {
     expect(id.agent).toBe(true);
   });
 
+  test("Codex started from a Claude Code session is Codex", () => {
+    const id = detectIdentity({
+      CLAUDECODE: "1",
+      CLAUDE_CODE_SESSION_ID: "s1",
+      CODEX_THREAD_ID: "t1",
+    });
+    expect(id.vendor).toBe("codex");
+    expect(id.session_id).toBe("t1");
+  });
+
   test("no signals means the person, recorded as unknown", () => {
     expect(detectIdentity({})).toEqual({
       vendor: "unknown",
