@@ -1,6 +1,6 @@
 # Baton
 
-A shift-change desk and scorekeeper for coding agents from different vendors (Claude Code, Codex).
+A local workspace that starts and drives Codex sessions on your own login today through `baton run`. A Claude Code driver is planned and not built.
 
 You coordinate agents by triaging and editing shared artifacts, not by retyping context into chat windows:
 
@@ -8,9 +8,7 @@ You coordinate agents by triaging and editing shared artifacts, not by retyping 
 - **Redline-as-Prompt:** you edit the packet (`~~strike~~` an approach, tighten acceptance criteria), and the saved diff is what the next agent reads first.
 - **An outcome ledger** records what each agent wrote, tested and handed off, graded by real test runs, so you can later see which agent or pairing actually works.
 
-**Baton is not an orchestrator.** It never starts, messages or steers an agent. "Prepare" actions write local files and print one line for you to give an agent in its own tool.
-
-Spec: the Baton MVP spec in the project files. This repo is at milestones M0 to M2.
+**An agent starts only on your action.** Baton starts or messages an agent only when you ask for that session in your own terminal. It never starts one on its own, in a loop, or from another agent's request, and it never answers an approval request itself: you answer each one with a key (approval rules are planned and not built).
 
 ## Quick start
 
@@ -18,7 +16,7 @@ Spec: the Baton MVP spec in the project files. This repo is at milestones M0 to 
 bun install --frozen-lockfile        # needs Bun 1.4.4+; an older Bun fails here instead of rewriting bun.lock
 bun run check                        # deps allowlist, typecheck, lint, tests
 cd ~/code/your-repo
-bun ~/code/kb-hub/src/cli.ts init    # .baton/, .gitignore, git hooks, AGENTS.md/CLAUDE.md section
+bun ~/code/kb-hub/src/cli.ts init    # .baton/, .gitignore, AGENTS.md/CLAUDE.md section
 alias baton="bun ~/code/kb-hub/src/cli.ts"   # or: bun run build, then put dist/baton on PATH
 ```
 
@@ -26,25 +24,11 @@ Then, day to day:
 
 | You (the person) | Agents |
 | --- | --- |
-| `baton digest`: the desk, with failing tests, commits, claims and waiting handoffs | `baton digest --json` at session start |
-| `baton accept c-1a2b3c4` / `baton accept h-2` | `baton test -- bun test` |
+| `baton accept h-2`: your verdict on a handoff | `baton test -- bun test` |
 | `baton prepare handoff`, then `baton handoff edit h-3` to fill and redline it | `baton handoff create --goal ... --acceptance ... --next ... --observation ...` |
-| `baton prepare review <commit>` | `baton handoff read h-3` |
-
-Commits by an agent get `Assisted-by` and `Baton-Session` trailers from the git hook. To fill in model and token counts for headless runs:
-
-```sh
-claude -p "..." --output-format stream-json --verbose > run.jsonl && baton import claude run.jsonl
-codex exec --json "..." > run.jsonl && baton import codex run.jsonl
-```
-
-## M0: check your own logins
-
-```sh
-bun run m0            # sign in to claude and codex first; runs one tiny task with each CLI found on PATH
-```
-
-It checks that headless JSON reports session, model, tokens, turns and tool events, and that the agent's own commit lands in the ledger under the same session. Raw outputs go to `m0-results/` (gitignored).
+| `baton run "fix the failing test"`: start one Codex turn, watch its events, answer each approval with one key (`--resume <id>`, `--handoff h-3`) | |
+| `baton start`: where you stopped, plus what you last typed to Claude Code if you opted in | `baton handoff read h-3` |
+| `baton sessions on\|off\|status`: your opt-in, per repo, to let Baton read the lines you typed in your private Claude Code transcripts (off by default; shown only to you, never to an agent; stores nothing) | |
 
 ## Where things live
 

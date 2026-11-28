@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A neutral desk and scorekeeper for coding agents from different vendors: handoff packets, redlines and an outcome ledger. Never runs agents.",
+  "description": "A local workspace that starts and drives Codex sessions on your own login through `baton run` (a Claude Code driver is planned, not built), with handoff packets, redlines and an outcome ledger.",
   "bin": {
     "baton": "src/cli.ts"
   },
