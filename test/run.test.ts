@@ -82,6 +82,7 @@ describe("baton run", () => {
       "  $ ls -la",
       "▲ GATE command: ls -la",
       "  [a] approve  [s] approve for session  [d] deny  [c] cancel turn",
+      "  → approved",
       "  ✓ exit 0",
       "  ~ a.txt",
       "■ completed, 15 tokens",
@@ -100,6 +101,11 @@ describe("baton run", () => {
     const s = setup();
     await runWith(s, ["d"]);
     expect(answerTo(s)).toEqual({ decision: "decline" });
+  });
+
+  test("after a key, the run says which answer was sent", async () => {
+    const { lines } = await runWith(setup(), ["d"]);
+    expect(lines).toContain("  → denied");
   });
 
   test("an unknown key does not answer the gate", async () => {

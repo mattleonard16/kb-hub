@@ -28,6 +28,12 @@ const CHOICES: Record<string, string> = {
   c: "cancel",
 };
 const MENU = "  [a] approve  [s] approve for session  [d] deny  [c] cancel turn";
+const SENT: Record<string, string> = {
+  accept: "approved",
+  acceptForSession: "approved for this session",
+  decline: "denied",
+  cancel: "turn cancelled",
+};
 // The driver reports a dead child as an error event and never sends turn-completed after it.
 const CHILD_EXITED = /exited unexpectedly/;
 
@@ -164,6 +170,7 @@ async function handleGate(
     if (decision !== undefined && gate.options.includes(decision)) {
       try {
         await session.answerApproval(gate.id, decision);
+        say(`  → ${SENT[decision] ?? decision}`);
       } catch (error) {
         const reason = withdrawals.reason(gate.id);
         if (reason === undefined) throw error;
