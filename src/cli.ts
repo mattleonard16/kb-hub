@@ -10,7 +10,6 @@ import {
 } from "./commands/handoff.ts";
 import { init } from "./commands/init.ts";
 import { runAgent } from "./commands/run.ts";
-import { sessions } from "./commands/sessions.ts";
 import { start } from "./commands/start.ts";
 import { status } from "./commands/status.ts";
 import { runTest } from "./commands/test.ts";
@@ -25,8 +24,7 @@ An agent starts only when you ask for that session in your own terminal.
   baton init                              set up .baton/, .gitignore, agent instructions
   baton run [--resume id] [--handoff h-N] [prompt...]
                                           start one Codex turn, watch it, answer each approval with a key
-  baton start                             where you stopped, and what you last typed (opt-in)
-  baton sessions on|off|status            your opt-in to read your typed Claude Code lines (per repo)
+  baton start                             where you stopped: branch, dirty files, last test, waiting handoffs
   baton accept <handoff> [--reject] [--note] record your verdict on a handoff (h-1)
   baton prepare handoff [fields]          write a packet pre-filled from the ledger
   baton handoff create [fields|--file f]  write a packet (agents)
@@ -147,8 +145,6 @@ async function dispatch(
       });
     case "start":
       return start(ctx, ledger());
-    case "sessions":
-      return sessions(ctx, sub);
     case "accept":
       return accept(ctx, ledger(), sub, { reject: values.reject, note: values.note });
     case "prepare":

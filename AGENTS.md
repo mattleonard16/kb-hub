@@ -21,11 +21,10 @@ Every CLI command takes `--json`. Exit codes: 0 ok, 1 validation failed (includi
 | `src/cli.ts` | Argument parsing and dispatch (`run()` is what tests drive) |
 | `src/lib/` | Context (cwd, ledger home, env, identity, clock), git helpers, identity from harness env, sanitize, secrets |
 | `src/ledger/` | `bun:sqlite` schema (append-only migrations) and run upsert keyed on (vendor, session) |
-| `src/sessions/` | Reader for the person's typed lines in recent Claude Code transcripts (opt-in, read-only) |
 | `src/drivers/` | One long-lived child process per agent session: line-delimited JSON-RPC peer and the Codex `app-server` driver |
 | `src/packet/` | Packet schema (zod), file format, line diff, `~~strike~~` extraction, store with revisions |
 | `src/desk/` | accept and prepare actions |
-| `src/commands/` | init, start, sessions, run, test, handoff, lint, status |
+| `src/commands/` | init, start, run, test, handoff, lint, status |
 | `scripts/` | Dependency allowlist |
 
 ## Rules
@@ -34,7 +33,7 @@ Every CLI command takes `--json`. Exit codes: 0 ok, 1 validation failed (includi
 - **Identity comes from harness signals** (env vars set by Claude Code or Codex). Never add a flag or field that lets an agent type its vendor, model or session.
 - **`baton accept` is the person's verdict.** It runs only with no harness signal and a terminal attached. A session with no signal and no terminal is recorded as `unknown`, never as the person.
 - **Only packets Baton wrote on this machine are handoffs.** A packet tracked by git, or one with no ledger record, is refused by read, edit and lint.
-- **Session reading is the person's opt-in, per repo.** Off by default; only the person can turn it on (`baton sessions on`, same check as `accept`). Claude Code transcripts are private: say so wherever the feature is offered or its output is shown. It reads typed lines only (no tool output, no content marked as pasted), sanitizes them, shows them only to the person (never to an agent, not even with consent on), and stores none of it, so the ledger rule below still holds.
+- **Baton reads no vendor transcripts or history files.** Claude Code and Codex session files are the person's private data. What Baton knows about a session comes from the driver's live events and from its own ledger.
 - **Sanitize before writing** test output and evidence: `src/lib/sanitize.ts` (drop `KEY=VALUE` lines, redact secrets, truncate).
 - **Packets are local-only by default** (`.baton/handoffs/` is gitignored by `baton init`).
 - **The ledger holds paths, hashes and counts**, never file contents or prompts.

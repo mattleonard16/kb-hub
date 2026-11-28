@@ -27,8 +27,7 @@ Then, day to day:
 | `baton accept h-2`: your verdict on a handoff | `baton test -- bun test` |
 | `baton prepare handoff`, then `baton handoff edit h-3` to fill and redline it | `baton handoff create --goal ... --acceptance ... --next ... --observation ...` |
 | `baton run "fix the failing test"`: start one Codex turn, watch its events, answer each approval with one key (`--resume <id>`, `--handoff h-3`) | |
-| `baton start`: where you stopped, plus what you last typed to Claude Code if you opted in | `baton handoff read h-3` |
-| `baton sessions on\|off\|status`: your opt-in, per repo, to let Baton read the lines you typed in your private Claude Code transcripts (off by default; shown only to you, never to an agent; stores nothing) | |
+| `baton start`: where you stopped (branch, dirty files, last test, waiting handoffs) | `baton handoff read h-3` |
 
 ## Where things live
 

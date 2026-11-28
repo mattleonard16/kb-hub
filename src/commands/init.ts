@@ -84,8 +84,5 @@ export function init(ctx: Ctx): Outcome {
   const lines = ["baton: initialized"];
   if (added.length) lines.push(`  .gitignore: added ${added.join(", ")}`);
   lines.push(`  agent instructions: ${instructions.join(", ")}`);
-  lines.push(
-    "  session context: off. Baton reads your private Claude Code transcripts only if you run: baton sessions on",
-  );
   return ok(result, lines.join("\n"));
 }
