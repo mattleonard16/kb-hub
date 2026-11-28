@@ -1,25 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { run } from "../src/cli.ts";
 import { handoffCreate, lint } from "../src/commands/handoff.ts";
 import { AGENT_SECTION, IGNORED, init, upsertSection } from "../src/commands/init.ts";
 import { runTest } from "../src/commands/test.ts";
-import { accept, prepareHandoff, prepareReview } from "../src/desk/actions.ts";
-import { type Card, digest } from "../src/desk/digest.ts";
-import { recordCommit } from "../src/hooks/commit.ts";
+import { accept, prepareHandoff } from "../src/desk/actions.ts";
+import { waitingHandoffs } from "../src/packet/store.ts";
 import { CLAUDE_ENV, CODEX_ENV, cleanEnv, ctxFor, memLedger, sh, tempRepo } from "./helpers.ts";
 
-/** A repo where Claude Code made one commit and a test run failed on it. */
+/** A repo where an agent ran a passing test, then a failing one. */
 async function deskWithWork() {
   const repo = tempRepo();
   const db = memLedger();
   const agent = ctxFor(repo, CLAUDE_ENV);
   const person = ctxFor(repo);
-  writeFileSync(join(repo, "b.txt"), "two\n");
-  sh(repo, ["git", "add", "b.txt"]);
-  sh(repo, ["git", "commit", "-qm", "add b"]);
-  recordCommit(agent, db);
   const suite = [
     "sh",
     "-c",
@@ -31,61 +26,37 @@ async function deskWithWork() {
   return { repo, db, agent, person };
 }
 
-const kinds = (cards: Card[]) => cards.map((c) => c.kind);
-
-describe("digest", () => {
-  test("failing tests first, then commits, then handoffs, each with next actions", async () => {
-    const { db, agent, person } = await deskWithWork();
-    handoffCreate(agent, db, {
-      goal: "g",
-      acceptance: ["a"],
-      next: "n",
-      observation: ["1 fail"],
-    });
-    const out = digest(person, db);
-    const cards = (out.data as { cards: Card[] }).cards;
-    expect(kinds(cards)).toEqual(["failing-test", "commit", "handoff"]);
-    const failing = cards[0] as Extract<Card, { kind: "failing-test" }>;
-    expect(failing.last_passing).toMatch(/^[0-9a-f]{40}$/);
-    expect(failing.by).toBe("claude-code:claude-opus-5-5");
-    const commit = cards[1] as Extract<Card, { kind: "commit" }>;
-    expect(commit.tests).toBe("passed (2 passed, 0 failed)");
-    expect(commit.actions[0]).toMatch(/^baton accept c-[0-9a-f]{7}$/);
-    expect(out.text).toContain("✗ FAILING");
-  });
-
-  test("an empty desk says so", () => {
-    const repo = tempRepo();
-    expect(digest(ctxFor(repo), memLedger()).text).toContain("the desk is clear");
-  });
-});
+const FIELDS = { goal: "g", acceptance: ["a"], next: "n", observation: ["1 fail"] };
 
 describe("accept", () => {
-  test("records the person's verdict and clears the card", async () => {
-    const { db, person } = await deskWithWork();
-    const cards = (digest(person, db).data as { cards: Card[] }).cards;
-    const card = cards.find((c) => c.kind === "commit")?.card ?? "";
-    expect(accept(person, db, card).code).toBe(0);
-    expect(kinds((digest(person, db).data as { cards: Card[] }).cards)).not.toContain("commit");
+  test("records the person's verdict and removes the handoff from the waiting list", async () => {
+    const { repo, db, agent, person } = await deskWithWork();
+    handoffCreate(agent, db, FIELDS);
+    const root = realpathSync(repo);
+    expect(waitingHandoffs(person, db, root)).toEqual([{ id: "h-1", goal: "g" }]);
+    expect(accept(person, db, "h-1").code).toBe(0);
+    expect(waitingHandoffs(person, db, root)).toEqual([]);
     expect(db.query("SELECT target_kind, accepted FROM verdicts").get()).toEqual({
-      target_kind: "commit",
+      target_kind: "handoff",
       accepted: 1,
     });
   });
 
   test("is refused inside an agent session", async () => {
-    const { db, agent, person } = await deskWithWork();
-    const card =
-      (digest(person, db).data as { cards: Card[] }).cards.find((c) => c.kind === "commit")?.card ??
-      "";
-    expect(accept(agent, db, card).code).toBe(1);
+    const { db, agent } = await deskWithWork();
+    handoffCreate(agent, db, FIELDS);
+    expect(accept(agent, db, "h-1").code).toBe(1);
     expect(db.query("SELECT COUNT(*) AS n FROM verdicts").get()).toEqual({ n: 0 });
   });
 
-  test("an unknown card is a validation failure", async () => {
+  test("an unknown handoff is a validation failure", async () => {
     const { db, person } = await deskWithWork();
-    expect(accept(person, db, "c-0000000").code).toBe(1);
     expect(accept(person, db, "h-9").code).toBe(1);
+  });
+
+  test("a commit-style id is a usage error", async () => {
+    const { db, person } = await deskWithWork();
+    expect((await run(["accept", "c-1a2b3c4"], person, db)).code).toBe(2);
   });
 });
 
@@ -100,17 +71,6 @@ describe("prepare", () => {
     expect(text).toContain("verify_cmd:");
     expect(text).toContain("1 passed, 1 failed");
     expect(lint(person, db, ["h-1"]).code).toBe(1);
-  });
-
-  test("review suggests a reviewer from the other vendor and states the evidence rule", async () => {
-    const { repo, db, person } = await deskWithWork();
-    const sha = sh(repo, ["git", "rev-parse", "HEAD"]);
-    const out = prepareReview(person, db, sha.slice(0, 7));
-    expect(out.code).toBe(0);
-    expect(out.data).toMatchObject({ suggested_reviewer: "codex" });
-    const text = readFileSync(join(repo, `.baton/reviews/r-${sha.slice(0, 7)}.md`), "utf8");
-    expect(text).toContain("evidence_rule:");
-    expect(text).toContain(`commit: ${sha}`);
   });
 
   test("prepare never starts a process other than git", async () => {
@@ -135,8 +95,8 @@ describe("init", () => {
     const repo = tempRepo();
     writeFileSync(join(repo, "CLAUDE.md"), "@AGENTS.md\n");
     const ctx = ctxFor(repo);
-    init(ctx, { hooks: false });
-    init(ctx, { hooks: false });
+    init(ctx);
+    init(ctx);
     const gi = readFileSync(join(repo, ".gitignore"), "utf8");
     for (const p of IGNORED) expect(gi.split("\n").filter((l) => l === p)).toHaveLength(1);
     const agents = readFileSync(join(repo, "AGENTS.md"), "utf8");
@@ -157,10 +117,12 @@ describe("init", () => {
 });
 
 describe("cli", () => {
-  test("unknown commands and unbuilt milestones are usage errors (exit 2)", async () => {
+  test("unknown and removed commands are usage errors (exit 2)", async () => {
     const ctx = ctxFor(tempRepo());
     expect((await run(["nope"], ctx, memLedger())).code).toBe(2);
-    expect((await run(["recommend", "bug-fix"], ctx, memLedger())).code).toBe(2);
+    expect((await run(["import", "claude", "x.json"], ctx, memLedger())).code).toBe(2);
+    for (const cmd of ["digest", "hook", "record-commit"])
+      expect((await run([cmd], ctx, memLedger())).code).toBe(2);
     expect((await run(["handoff", "read", "bad-id"], ctx, memLedger())).code).toBe(2);
   });
 

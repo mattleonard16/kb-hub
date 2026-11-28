@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 export class GitError extends Error {}
 
 /** Runs git and returns trimmed stdout; throws GitError on a non-zero exit. */
@@ -40,21 +38,4 @@ export function dirtyFiles(root: string): string[] {
     if (status.startsWith("R") || status.startsWith("C")) i++;
   }
   return files.filter((f) => !f.startsWith(".baton/"));
-}
-
-export function filesInCommit(root: string, sha: string): string[] {
-  const out = git(root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", sha]);
-  return out.split("\0").filter(Boolean);
-}
-
-/** sha256 of the commit's patch, so two commits with the same change hash the same. */
-export function diffHash(root: string, sha: string): string {
-  const patch = git(root, ["diff-tree", "-p", "--root", "--no-commit-id", sha]);
-  return createHash("sha256").update(patch).digest("hex");
-}
-
-/** The hooks directory git actually uses (respects core.hooksPath and worktrees). */
-export function hooksDir(root: string): string {
-  const dir = git(root, ["rev-parse", "--git-path", "hooks"]);
-  return dir.startsWith("/") ? dir : `${root}/${dir}`;
 }

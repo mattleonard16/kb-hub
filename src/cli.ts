@@ -8,31 +8,25 @@ import {
   handoffRead,
   lint,
 } from "./commands/handoff.ts";
-import { importRun } from "./commands/import.ts";
 import { init } from "./commands/init.ts";
 import { status } from "./commands/status.ts";
 import { runTest } from "./commands/test.ts";
-import { accept, prepareHandoff, prepareReview } from "./desk/actions.ts";
-import { digest } from "./desk/digest.ts";
-import { prepareCommitMsg, recordCommit } from "./hooks/commit.ts";
+import { accept, prepareHandoff } from "./desk/actions.ts";
 import { type Ledger, openLedger } from "./ledger/db.ts";
 import { type Ctx, defaultCtx, type Outcome, ok, UsageError } from "./lib/context.ts";
 
 export const HELP = `baton: a shift-change desk and scorekeeper for agents from different vendors.
 It never runs, messages or steers an agent.
 
-  baton init [--no-hooks]                 set up .baton/, .gitignore, git hooks, agent instructions
-  baton digest [--limit n]                the desk: failing tests, commits, claims, handoffs
-  baton accept <card> [--reject] [--note] record your verdict on a commit (c-abc1234) or handoff (h-1)
+  baton init                              set up .baton/, .gitignore, agent instructions
+  baton accept <handoff> [--reject] [--note] record your verdict on a handoff (h-1)
   baton prepare handoff [fields]          write a packet pre-filled from the ledger
-  baton prepare review <commit>           write a review packet with the suggested reviewer
   baton handoff create [fields|--file f]  write a packet (agents)
   baton handoff read <id>                 print a packet (records who picked it up)
   baton handoff edit <id> [--file f]      redline a packet in $EDITOR; ~~strike~~ moves to dead_ends
   baton handoff list                      list packets
   baton lint [ids...]                     validate packets (exit 1 on a missing field)
   baton test -- <cmd...>                  run tests and record the result
-  baton import <claude|codex> <file|->    load headless JSON output into the ledger
   baton status                            who Baton thinks is running, and ledger counts
 
 Fields: --goal --acceptance (repeat) --state in-progress|blocked --next --observation (repeat)
@@ -58,8 +52,6 @@ const FIELD_OPTIONS = {
 const OPTIONS = {
   json: { type: "boolean", default: false },
   help: { type: "boolean", short: "h", default: false },
-  "no-hooks": { type: "boolean", default: false },
-  limit: { type: "string" },
   reject: { type: "boolean", default: false },
   note: { type: "string" },
   editor: { type: "string" },
@@ -119,8 +111,6 @@ async function dispatch(
   rest: string[],
   after: string[],
   values: {
-    "no-hooks": boolean;
-    limit?: string | undefined;
     reject: boolean;
     note?: string | undefined;
     editor?: string | undefined;
@@ -134,19 +124,12 @@ async function dispatch(
     file === "-" ? await readStdin() : undefined;
   switch (cmd) {
     case "init":
-      return init(ctx, { hooks: !values["no-hooks"], batonCmd: ctx.env.BATON_CMD });
-    case "digest": {
-      const limit = values.limit ? Number(values.limit) : undefined;
-      if (limit !== undefined && !(Number.isInteger(limit) && limit > 0))
-        throw new UsageError("--limit must be a positive integer");
-      return digest(ctx, ledger(), limit);
-    }
+      return init(ctx);
     case "accept":
       return accept(ctx, ledger(), sub, { reject: values.reject, note: values.note });
     case "prepare":
       if (sub === "handoff") return prepareHandoff(ctx, ledger(), fields);
-      if (sub === "review") return prepareReview(ctx, ledger(), rest[0]);
-      throw new UsageError("usage: baton prepare handoff | baton prepare review <commit>");
+      throw new UsageError("usage: baton prepare handoff");
     case "handoff":
       switch (sub) {
         case "create":
@@ -168,30 +151,8 @@ async function dispatch(
       );
     case "test":
       return runTest(ctx, ledger(), after);
-    case "import": {
-      const file = rest[0];
-      if (!sub || !file) throw new UsageError("usage: baton import <claude|codex> <file|->");
-      return importRun(ctx, ledger(), sub, file, await needStdin(file));
-    }
-    case "hook":
-      if (sub === "prepare-commit-msg") {
-        if (!rest[0]) throw new UsageError("usage: baton hook prepare-commit-msg <file> [source]");
-        return prepareCommitMsg(ctx, rest[0], rest[1]);
-      }
-      if (sub === "post-commit") return recordCommit(ctx, ledger());
-      throw new UsageError("usage: baton hook prepare-commit-msg|post-commit");
-    case "record-commit":
-      return recordCommit(ctx, ledger(), sub);
     case "status":
       return status(ctx, ledger());
-    case "claim":
-    case "release":
-    case "finding":
-    case "recommend":
-    case "report":
-      throw new UsageError(
-        `\`baton ${cmd}\` is not built yet (milestone ${cmd === "recommend" || cmd === "report" ? "M5" : "M3"})`,
-      );
     default:
       throw new UsageError(`unknown command: ${cmd} (try baton help)`);
   }
