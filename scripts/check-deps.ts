@@ -4,6 +4,10 @@
  */
 const ALLOWED: Record<string, { kind: "runtime" | "dev"; why: string }> = {
   zod: { kind: "runtime", why: "handoff packet and import schemas" },
+  "@anthropic-ai/claude-agent-sdk": {
+    kind: "runtime",
+    why: "drives the person's own claude executable with canUseTool approvals",
+  },
   typescript: { kind: "dev", why: "tsc --noEmit type checking" },
   "@biomejs/biome": { kind: "dev", why: "lint and format" },
   "@types/bun": { kind: "dev", why: "types for Bun built-ins" },

@@ -1,6 +1,7 @@
 export type Vendor = "codex" | "claude";
 
-export type ApprovalKind = "command" | "patch" | "other";
+/** "tool": any other tool call the person can approve or deny. "other": a request the driver cannot answer. */
+export type ApprovalKind = "command" | "patch" | "tool" | "other";
 
 export type TokenUsage = {
   inputTokens: number;
@@ -23,6 +24,8 @@ export type AgentEvent =
       options: unknown[];
       /** The vendor's request parameters, unchanged. */
       raw: unknown;
+      /** The vendor asks that one stray key press must not approve this request. */
+      confirm?: boolean;
     }
   | {
       type: "approval-resolved";
@@ -37,7 +40,11 @@ export type AgentEventListener = (event: AgentEvent) => void;
 
 export interface AgentSession {
   readonly vendor: Vendor;
-  /** Spawns the vendor process and opens a session. Emits session-started. */
+  /**
+   * Spawns the vendor process and opens a session. Rejects when the session would let something
+   * other than the person answer its gates. session-started arrives once the vendor reports the
+   * session id and model (Codex: during start; Claude Code: at the first turn).
+   */
   start(): Promise<void>;
   /** Starts one turn. Resolves when the vendor accepts it; progress arrives as events. */
   send(prompt: string): Promise<void>;
