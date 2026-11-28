@@ -1,6 +1,6 @@
 # Baton
 
-A local workspace that starts and drives Codex sessions on your own login today through `baton run`. A Claude Code driver is planned and not built.
+A local workspace that starts and drives Codex and Claude Code sessions on your own login through `baton run`. Claude Code runs on your Claude plan sign-in, never an API key.
 
 You coordinate agents by triaging and editing shared artifacts, not by retyping context into chat windows:
 
@@ -26,7 +26,7 @@ Then, day to day:
 | --- | --- |
 | `baton accept h-2`: your verdict on a handoff | `baton test -- bun test` |
 | `baton prepare handoff`, then `baton handoff edit h-3` to fill and redline it | `baton handoff create --goal ... --acceptance ... --next ... --observation ...` |
-| `baton run "fix the failing test"`: start one Codex turn, watch its events, answer each approval with one key (`--resume <id>`, `--handoff h-3`) | |
+| `baton run "fix the failing test"`: start one Codex turn (or Claude Code with `--driver claude`), watch its events, answer each approval with one key (`--resume <id>`, `--handoff h-3`) | |
 | `baton start`: where you stopped (branch, dirty files, last test, waiting handoffs) | `baton handoff read h-3` |
 
 ## Where things live

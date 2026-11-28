@@ -1,6 +1,6 @@
 # Baton
 
-A local workspace that starts and drives Codex sessions on the person's own login today through `baton run`, with handoff packets, redlines and an outcome ledger. A Claude Code driver is planned and not built.
+A local workspace that starts and drives Codex and Claude Code sessions on the person's own login through `baton run`, with handoff packets, redlines and an outcome ledger.
 
 ## Commands
 
@@ -21,7 +21,7 @@ Every CLI command takes `--json`. Exit codes: 0 ok, 1 validation failed (includi
 | `src/cli.ts` | Argument parsing and dispatch (`run()` is what tests drive) |
 | `src/lib/` | Context (cwd, ledger home, env, identity, clock), git helpers, identity from harness env, sanitize, secrets |
 | `src/ledger/` | `bun:sqlite` schema (append-only migrations) and run upsert keyed on (vendor, session) |
-| `src/drivers/` | One long-lived child process per agent session: line-delimited JSON-RPC peer and the Codex `app-server` driver |
+| `src/drivers/` | One long-lived child process per agent session: line-delimited JSON-RPC peer, the Codex `app-server` driver, and the Claude Code driver (Agent SDK) |
 | `src/packet/` | Packet schema (zod), file format, line diff, `~~strike~~` extraction, store with revisions |
 | `src/desk/` | accept and prepare actions |
 | `src/commands/` | init, start, run, test, handoff, lint, status |
@@ -30,6 +30,8 @@ Every CLI command takes `--json`. Exit codes: 0 ok, 1 validation failed (includi
 ## Rules
 
 - **An agent starts only on the person's action.** Baton starts or messages an agent only when the person asks for that session in their own terminal. It never starts one on its own, in a loop, or from another agent's request, and it never answers an approval request itself: the person answers each one with a key (approval rules are planned and not built).
+- **Nothing else answers a gate.** Codex threads run with `approvalsReviewer: "user"`. The Claude Code driver loads no settings files (their allow rules, default mode and hooks approve calls before `canUseTool`), runs in `default` mode, sends every tool call but plain reads to `canUseTool` through a PreToolUse `ask` hook, and stops the turn if a tool runs without the person's answer.
+- **Claude Code runs on the person's plan sign-in.** The driver uses the `claude` on PATH, removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` from the child, and refuses any sign-in that is not a first-party Claude plan.
 - **Identity comes from harness signals** (env vars set by Claude Code or Codex). Never add a flag or field that lets an agent type its vendor, model or session.
 - **`baton accept` is the person's verdict.** It runs only with no harness signal and a terminal attached. A session with no signal and no terminal is recorded as `unknown`, never as the person.
 - **Only packets Baton wrote on this machine are handoffs.** A packet tracked by git, or one with no ledger record, is refused by read, edit and lint.

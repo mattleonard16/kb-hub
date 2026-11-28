@@ -9,7 +9,7 @@ import {
   lint,
 } from "./commands/handoff.ts";
 import { init } from "./commands/init.ts";
-import { runAgent } from "./commands/run.ts";
+import { parseDriver, runAgent } from "./commands/run.ts";
 import { start } from "./commands/start.ts";
 import { status } from "./commands/status.ts";
 import { runTest } from "./commands/test.ts";
@@ -17,13 +17,14 @@ import { accept, prepareHandoff } from "./desk/actions.ts";
 import { type Ledger, openLedger } from "./ledger/db.ts";
 import { type Ctx, defaultCtx, type Outcome, ok, UsageError } from "./lib/context.ts";
 
-export const HELP = `baton: a local workspace that starts and drives Codex sessions today (baton run).
-A Claude Code driver is planned and not built. It also has handoff packets, redlines and an outcome ledger.
+export const HELP = `baton: a local workspace that starts and drives Codex and Claude Code sessions
+(baton run). It also has handoff packets, redlines and an outcome ledger.
 An agent starts only when you ask for that session in your own terminal.
 
   baton init                              set up .baton/, .gitignore, agent instructions
-  baton run [--resume id] [--handoff h-N] [prompt...]
-                                          start one Codex turn, watch it, answer each approval with a key
+  baton run [--driver claude|codex] [--resume id] [--handoff h-N] [prompt...]
+                                          start one turn (Codex by default), watch it, answer each
+                                          approval with a key
   baton start                             where you stopped: branch, dirty files, last test, waiting handoffs
   baton accept <handoff> [--reject] [--note] record your verdict on a handoff (h-1)
   baton prepare handoff [fields]          write a packet pre-filled from the ledger
@@ -63,6 +64,7 @@ const OPTIONS = {
   editor: { type: "string" },
   resume: { type: "string" },
   handoff: { type: "string" },
+  driver: { type: "string" },
   ...FIELD_OPTIONS,
 } as const;
 
@@ -126,6 +128,7 @@ async function dispatch(
     json: boolean;
     resume?: string | undefined;
     handoff?: string | undefined;
+    driver?: string | undefined;
   },
   fields: CreateFlags,
   ctx: Ctx,
@@ -139,6 +142,7 @@ async function dispatch(
     case "run":
       return runAgent(ctx, ledger(), {
         words: [sub, ...rest].filter((x): x is string => !!x),
+        driver: parseDriver(values.driver),
         resume: values.resume,
         handoff: values.handoff,
         json: values.json,

@@ -1,3 +1,4 @@
+import { ClaudeSession } from "../drivers/claude.ts";
 import { CodexSession } from "../drivers/codex.ts";
 import type { AgentEvent, AgentSession } from "../drivers/types.ts";
 import { ensureRun, type Ledger } from "../ledger/db.ts";
@@ -5,41 +6,87 @@ import { type Ctx, invalid, isPerson, type Outcome, ok, UsageError } from "../li
 import { isHandoffId, loadPacket, untrustedReason } from "../packet/store.ts";
 import { requireRoot } from "./root.ts";
 
+export type Driver = "codex" | "claude";
+
 export type RunArgs = {
   words: string[];
+  /** Default "codex". */
+  driver?: Driver | undefined;
   resume?: string | undefined;
   handoff?: string | undefined;
   json: boolean;
 };
 
+export type SessionStart = {
+  cwd: string;
+  env: Record<string, string>;
+  resume?: string | undefined;
+};
+
 /**
  * `keys()` resolves with one key press, or undefined when no more keys will come. It stops
- * waiting when the signal aborts.
+ * waiting when the signal aborts. `open` replaces the real drivers in tests.
  */
 export type RunIo = {
   out: (line: string) => void;
   keys: (signal?: AbortSignal) => Promise<string | undefined>;
+  open?: (driver: Driver, start: SessionStart) => AgentSession;
 };
 
-const CHOICES: Record<string, string> = {
-  a: "accept",
-  s: "acceptForSession",
-  d: "decline",
-  c: "cancel",
-};
-const MENU = "  [a] approve  [s] approve for session  [d] deny  [c] cancel turn";
+const KEYS: [key: string, decision: string, label: string][] = [
+  ["a", "accept", "approve"],
+  ["s", "acceptForSession", "approve for session"],
+  ["d", "decline", "deny"],
+  ["c", "cancel", "cancel turn"],
+];
+const CHOICES: Record<string, string> = Object.fromEntries(KEYS.map(([k, d]) => [k, d]));
+const menuFor = (options: unknown[]) =>
+  `  ${KEYS.filter(([, d]) => options.includes(d))
+    .map(([k, , label]) => `[${k}] ${label}`)
+    .join("  ")}`;
 const SENT: Record<string, string> = {
   accept: "approved",
   acceptForSession: "approved for this session",
   decline: "denied",
   cancel: "turn cancelled",
 };
+// The lines kept for --json. A long turn must not grow them without end.
+const MAX_LINES = 2000;
+// Control characters, newlines, Unicode format characters (bidi overrides, zero-width) and
+// line separators can hide or reorder part of a command the person approves, so a gate shows
+// each of them escaped, on one line.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching them is the point
+const HIDDEN = /[\x00-\x1f\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/gu;
+const visible = (text: string) =>
+  text.replace(HIDDEN, (ch) => {
+    const code = ch.codePointAt(0) ?? 0;
+    const hex = code.toString(16).toUpperCase();
+    return code <= 0xff
+      ? `\\x${hex.toLowerCase().padStart(2, "0")}`
+      : `<U+${hex.padStart(4, "0")}>`;
+  });
 // The driver reports a dead child as an error event and never sends turn-completed after it.
 const CHILD_EXITED = /exited unexpectedly/;
 
 function startCommand(ctx: Ctx): { binary?: string; args?: string[] } {
   const parts = ctx.env.BATON_CODEX_CMD?.split(" ").filter(Boolean);
   return parts?.length ? { binary: parts[0] as string, args: parts.slice(1) } : {};
+}
+
+export function parseDriver(value: string | undefined): Driver {
+  if (value === undefined || value === "codex") return "codex";
+  if (value === "claude") return "claude";
+  throw new UsageError("--driver must be claude or codex");
+}
+
+/** The real driver for a run, or why it cannot start. */
+function openDriver(ctx: Ctx, driver: Driver, start: SessionStart): AgentSession | string {
+  if (driver === "codex")
+    return new CodexSession({ ...start, resumeThreadId: start.resume, ...startCommand(ctx) });
+  const executable = Bun.which("claude", { PATH: ctx.env.PATH ?? "" });
+  if (!executable)
+    return "cannot find claude on PATH. Install Claude Code and sign in with claude.";
+  return new ClaudeSession({ ...start, executable, resumeSessionId: start.resume });
 }
 
 function promptFor(root: string, db: Ledger, args: RunArgs): string | Outcome {
@@ -54,14 +101,16 @@ function promptFor(root: string, db: Ledger, args: RunArgs): string | Outcome {
     return `Read .baton/handoffs/${id}.md and continue.`;
   }
   if (!text)
-    throw new UsageError("usage: baton run [--resume <thread id>] [--handoff h-N] [prompt...]");
+    throw new UsageError(
+      "usage: baton run [--driver claude|codex] [--resume <session id>] [--handoff h-N] [prompt...]",
+    );
   return text;
 }
 
 function describe(event: AgentEvent): string[] {
   switch (event.type) {
     case "session-started":
-      return [`● codex ${event.sessionId.slice(0, 8)} ${event.model ?? "model unknown"}`];
+      return [`● ${event.vendor} ${event.sessionId.slice(0, 8)} ${event.model ?? "model unknown"}`];
     case "command":
       if (!event.finished) return [`  $ ${event.command}`];
       return [event.exitCode === 0 ? "  ✓ exit 0" : `  ✗ exit ${event.exitCode ?? "?"}`];
@@ -132,6 +181,7 @@ class Withdrawals {
     if (event.type !== "approval-resolved") return;
     this.reasons.set(event.id, event.reason);
     this.waiters.get(event.id)?.(event.reason);
+    this.waiters.delete(event.id);
   }
 
   reason(id: string): string | undefined {
@@ -157,33 +207,46 @@ async function handleGate(
     await session.interrupt();
     return "unsupported";
   }
+  const nextKey = async () => {
+    const stopWaiting = new AbortController();
+    try {
+      return await Promise.race([io.keys(stopWaiting.signal), withdrawals.wait(gate.id)]);
+    } finally {
+      stopWaiting.abort();
+    }
+  };
   for (;;) {
     const early = withdrawals.reason(gate.id);
     if (early !== undefined) return { withdrawn: early };
-    say(MENU);
-    const stopWaiting = new AbortController();
-    const key = await Promise.race([io.keys(stopWaiting.signal), withdrawals.wait(gate.id)]);
-    stopWaiting.abort();
+    say(menuFor(gate.options));
+    const key = await nextKey();
     if (typeof key === "object") return key;
     if (key === undefined) return "no-key";
     const decision = CHOICES[key];
-    if (decision !== undefined && gate.options.includes(decision)) {
-      try {
-        await session.answerApproval(gate.id, decision);
-        say(`  → ${SENT[decision] ?? decision}`);
-      } catch (error) {
-        const reason = withdrawals.reason(gate.id);
-        if (reason === undefined) throw error;
-        return { withdrawn: reason };
-      }
-      return "answered";
+    if (decision === undefined || !gate.options.includes(decision)) continue;
+    if (gate.confirm && decision.startsWith("accept")) {
+      say(`  this one needs a second key: press ${key} again to approve`);
+      const again = await nextKey();
+      if (typeof again === "object") return again;
+      if (again === undefined) return "no-key";
+      if (again !== key) continue;
     }
+    try {
+      await session.answerApproval(gate.id, decision);
+      say(`  → ${SENT[decision] ?? decision}`);
+    } catch (error) {
+      const reason = withdrawals.reason(gate.id);
+      if (reason === undefined) throw error;
+      return { withdrawn: reason };
+    }
+    return "answered";
   }
 }
 
 /**
- * `baton run`: one Codex turn the person starts and watches. Every approval waits for a key
- * from the person; with no key the gate is left unanswered and the turn is interrupted.
+ * `baton run`: one Codex or Claude Code turn the person starts and watches. Every approval
+ * waits for a key from the person; with no key the gate is left unanswered and the turn is
+ * interrupted.
  */
 export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo): Promise<Outcome> {
   if (!isPerson(ctx)) {
@@ -200,16 +263,16 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
   const live = io?.out ?? ((l: string) => console.log(l));
   const say = (line: string) => {
     lines.push(line);
+    if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
     if (!args.json) live(line);
   };
   const keys = args.json ? async () => undefined : (io?.keys ?? terminalKey);
 
-  const session = new CodexSession({
-    cwd: root,
-    resumeThreadId: args.resume,
-    env: definedEnv(ctx),
-    ...startCommand(ctx),
-  });
+  const driver = args.driver ?? "codex";
+  const start = { cwd: root, env: definedEnv(ctx), resume: args.resume };
+  const session = io?.open ? io.open(driver, start) : openDriver(ctx, driver, start);
+  if (typeof session === "string")
+    return invalid({ ok: false, error: session }, `baton: ${session}`);
   const queue = new EventQueue();
   const withdrawals = new Withdrawals();
   session.onEvent((e) => {
@@ -226,7 +289,7 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
     for (;;) {
       const event = await queue.next();
       if (event.type === "approval-requested") {
-        say(`▲ GATE ${event.kind}: ${event.summary}`);
+        say(`▲ GATE ${event.kind}: ${visible(event.summary)}`);
         const result = await handleGate(session, event, { out: say, keys }, say, withdrawals);
         if (typeof result === "object") {
           say(`  gate withdrawn: ${result.withdrawn}`);
@@ -248,7 +311,7 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
         ensureRun(
           db,
           {
-            vendor: "codex",
+            vendor: event.vendor === "claude" ? "claude-code" : "codex",
             model: event.model ?? "unknown",
             session_id: event.sessionId,
             cli_version: null,
@@ -263,7 +326,8 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
       } else if (event.type === "turn-completed") {
         summary.status = event.status;
         summary.usage = event.usage;
-        say(`  resume: baton run --resume ${summary.session} <prompt>`);
+        const flag = driver === "claude" ? "--driver claude " : "";
+        say(`  resume: baton run ${flag}--resume ${summary.session} <prompt>`);
         break;
       }
     }

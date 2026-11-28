@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A local workspace that starts and drives Codex sessions on your own login through `baton run` (a Claude Code driver is planned, not built), with handoff packets, redlines and an outcome ledger.",
+  "description": "A local workspace that starts and drives Codex and Claude Code sessions on your own login through `baton run`, with handoff packets, redlines and an outcome ledger.",
   "bin": {
     "baton": "src/cli.ts"
   },
