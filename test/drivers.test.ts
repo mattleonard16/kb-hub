@@ -2,14 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CodexSession } from "../src/drivers/codex";
+import { type CodexOptions, CodexSession } from "../src/drivers/codex";
 import type { AgentEvent } from "../src/drivers/types";
 
 const FAKE = join(import.meta.dir, "fixtures", "fake-codex-app-server.ts");
 const sessions: CodexSession[] = [];
 const dirs: string[] = [];
 
-function makeSession(mode: string, extra: { requestTimeoutMs?: number } = {}, env = {}) {
+function makeSession(mode: string, extra: Partial<CodexOptions> = {}, env = {}) {
   const dir = mkdtempSync(join(tmpdir(), "baton-driver-"));
   dirs.push(dir);
   const logPath = join(dir, "inbound.jsonl");
@@ -32,6 +32,7 @@ function makeSession(mode: string, extra: { requestTimeoutMs?: number } = {}, en
           JSON.parse(line) as {
             id?: number;
             method?: string;
+            params?: unknown;
             result?: unknown;
             error?: { message: string };
           },
@@ -53,6 +54,37 @@ afterEach(async () => {
 });
 
 describe("codex driver", () => {
+  test("thread/start and thread/resume send approvals to the person, not to Codex's reviewer", async () => {
+    const fresh = makeSession("normal");
+    await fresh.session.start();
+    const resumed = makeSession("normal", { resumeThreadId: "thread-1" });
+    await resumed.session.start();
+    const params = (m: { method?: string; params?: unknown }[], method: string) =>
+      m.find((x) => x.method === method)?.params;
+    expect(params(fresh.inbound(), "thread/start")).toMatchObject({ approvalsReviewer: "user" });
+    expect(params(resumed.inbound(), "thread/resume")).toMatchObject({
+      threadId: "thread-1",
+      approvalsReviewer: "user",
+    });
+  });
+
+  test("start fails when Codex keeps approvals with its own reviewer", async () => {
+    const { session, events } = makeSession("reviewer");
+    await expect(session.start()).rejects.toThrow(/guardian_subagent/);
+    expect(events.some((e) => e.type === "session-started")).toBe(false);
+  });
+
+  test("an approval that Codex's reviewer answers is reported as an error", async () => {
+    const { session, events } = makeSession("autoreview");
+    await session.start();
+    await session.send("hello");
+    await waitFor(() => events.some((e) => e.type === "turn-completed"), "turn-completed");
+    expect(events).toContainEqual({
+      type: "error",
+      message: expect.stringMatching(/answered by Codex's own reviewer, not by you/),
+    });
+  });
+
   test("handshake sends initialize, then initialized, then thread/start", async () => {
     const { session, events, inbound } = makeSession("normal");
     await session.start();

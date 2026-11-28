@@ -3,7 +3,8 @@
 // pending), resolved and resolved-end (server withdraws the approval; -end also ends the turn),
 // unsupported (sends a request Baton must refuse), other (sends a permissions request),
 // grandchild (spawns a sleeping child, pids in FAKE_CHILD_FILE), oversize (one 9 MB line),
-// partial (output ends mid-line). Set FAKE_LOG to a file path to record every inbound message.
+// partial (output ends mid-line), reviewer (thread/start reports Codex's own approvals reviewer),
+// autoreview (Codex's reviewer answers an approval itself). Set FAKE_LOG to a file path to record every inbound message.
 import { appendFileSync, writeFileSync } from "node:fs";
 
 const mode = process.argv[2] ?? "normal";
@@ -24,6 +25,17 @@ function runTurn() {
   notify("item/completed", { item: { type: "agentMessage", id: "m1", text: "working" }, threadId: "thread-1", turnId: "turn-1" });
   const command = { type: "commandExecution", id: "c1", command: "ls -la", exitCode: null };
   notify("item/started", { item: command, threadId: "thread-1", turnId: "turn-1" });
+  if (mode === "autoreview") {
+    notify("item/autoApprovalReview/completed", {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      reviewId: "r1",
+      targetItemId: "c1",
+      review: { status: "approved", riskLevel: "low", userAuthorization: null, rationale: "safe" },
+    });
+    notify("turn/completed", { threadId: "thread-1", turn: turn("completed") });
+    return;
+  }
   if (mode === "unsupported") {
     send({ id: 901, method: "item/unknown/thing", params: {} });
     return;
@@ -63,7 +75,15 @@ function handle(message: { id?: number | string; method?: string; result?: unkno
       if (mode !== "silent") send({ id: message.id, result: { userAgent: "fake/1.0" } });
       break;
     case "thread/start":
-      send({ id: message.id, result: { thread: { id: "thread-1" }, model: "fake-model" } });
+    case "thread/resume":
+      send({
+        id: message.id,
+        result: {
+          thread: { id: "thread-1" },
+          model: "fake-model",
+          ...(mode === "reviewer" ? { approvalsReviewer: "guardian_subagent" } : {}),
+        },
+      });
       if (mode === "malformed") process.stdout.write("this is not json\n");
       if (mode === "oversize") process.stdout.write(`${"x".repeat(9 * 1024 * 1024)}\n`);
       if (mode === "partial") process.stdout.write('{"method":"x"', () => process.exit(0));

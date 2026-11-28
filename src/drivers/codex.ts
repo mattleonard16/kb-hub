@@ -32,7 +32,14 @@ const METHOD_NOT_FOUND = -32601;
 
 const initializeResult = z.object({ userAgent: z.string() }).loose();
 const threadResult = z
-  .object({ thread: z.object({ id: z.string() }).loose(), model: z.string().optional() })
+  .object({
+    thread: z.object({ id: z.string() }).loose(),
+    model: z.string().optional(),
+    approvalsReviewer: z.string().optional(),
+  })
+  .loose();
+const autoReviewNotification = z
+  .object({ review: z.object({ status: z.string() }).loose() })
   .loose();
 const turnResult = z.object({ turn: z.object({ id: z.string() }).loose() }).loose();
 const turnNotification = z
@@ -183,11 +190,18 @@ export class CodexSession implements AgentSession {
     this.userAgent = server.userAgent;
     peer.notify("initialized");
     const { model, approvalPolicy, sandbox, cwd, resumeThreadId } = this.options;
-    const overrides = { cwd, model, approvalPolicy, sandbox };
+    // The person answers every gate, so Codex's own reviewer (approvals_reviewer in the
+    // person's config) must not take approvals on a thread Baton drives.
+    const overrides = { cwd, model, approvalPolicy, sandbox, approvalsReviewer: "user" };
     const result = resumeThreadId
       ? await peer.request("thread/resume", { threadId: resumeThreadId, ...overrides })
       : await peer.request("thread/start", overrides);
     const parsed = threadResult.parse(result);
+    if (parsed.approvalsReviewer !== undefined && parsed.approvalsReviewer !== "user") {
+      throw new Error(
+        `Codex sends approvals on this thread to "${parsed.approvalsReviewer}", not to you. Baton does not run a session where someone else answers your gates.`,
+      );
+    }
     this.threadId = parsed.thread.id;
     this.emit({
       type: "session-started",
@@ -244,6 +258,15 @@ export class CodexSession implements AgentSession {
 
   private translateOrThrow(method: string, params: unknown): AgentEvent[] {
     switch (method) {
+      case "item/autoApprovalReview/completed": {
+        const { status } = autoReviewNotification.parse(params).review;
+        return [
+          {
+            type: "error",
+            message: `An approval was answered by Codex's own reviewer, not by you (${status}). Set approvals_reviewer = "user" in your Codex config.`,
+          },
+        ];
+      }
       case "turn/started": {
         const { turn } = turnNotification.parse(params);
         this.turnId = turn.id;
