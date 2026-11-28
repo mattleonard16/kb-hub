@@ -68,6 +68,14 @@ describe("codex driver", () => {
     });
   });
 
+  test("resume asks Codex to leave out the thread's history, so a long thread fits", async () => {
+    const { session, inbound } = makeSession("normal", { resumeThreadId: "thread-1" });
+    await session.start();
+    expect(inbound().find((m) => m.method === "thread/resume")?.params).toMatchObject({
+      excludeTurns: true,
+    });
+  });
+
   test("start fails when Codex keeps approvals with its own reviewer", async () => {
     const { session, events } = makeSession("reviewer");
     await expect(session.start()).rejects.toThrow(/guardian_subagent/);
@@ -277,15 +285,19 @@ describe("codex driver lifecycle", () => {
     await waitFor(() => !isAlive(grandchild), "grandchild exit");
   });
 
-  test("a line over the size cap is a protocol error and closes the peer", async () => {
+  test("one line over the size cap is dropped and reported, and the session goes on", async () => {
     const { session, events } = makeSession("oversize");
     await session.start();
     await waitFor(() => events.some((e) => e.type === "error"), "error event");
     expect(events.find((e) => e.type === "error")).toMatchObject({
-      message: expect.stringContaining("too long"),
+      message: expect.stringContaining("dropped one message"),
     });
-    const pid = session.pid as number;
-    await waitFor(() => !isAlive(pid), "peer exit");
+    await session.send("hello");
+    await waitFor(
+      () => events.some((e) => e.type === "approval-requested"),
+      "approval after oversize",
+    );
+    expect(isAlive(session.pid as number)).toBe(true);
   });
 
   test("a partial last line is reported, not dropped", async () => {

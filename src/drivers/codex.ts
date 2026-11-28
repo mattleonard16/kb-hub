@@ -194,7 +194,12 @@ export class CodexSession implements AgentSession {
     // person's config) must not take approvals on a thread Baton drives.
     const overrides = { cwd, model, approvalPolicy, sandbox, approvalsReviewer: "user" };
     const result = resumeThreadId
-      ? await peer.request("thread/resume", { threadId: resumeThreadId, ...overrides })
+      ? await peer.request("thread/resume", {
+          threadId: resumeThreadId,
+          // A long thread's full history would arrive as one message bigger than the line cap.
+          excludeTurns: true,
+          ...overrides,
+        })
       : await peer.request("thread/start", overrides);
     const parsed = threadResult.parse(result);
     if (parsed.approvalsReviewer !== undefined && parsed.approvalsReviewer !== "user") {

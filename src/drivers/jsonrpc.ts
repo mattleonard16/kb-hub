@@ -164,17 +164,24 @@ export class JsonRpcPeer {
   private async pump(stream: ReadableStream<Uint8Array>): Promise<void> {
     const decoder = new TextDecoder();
     let buffer = "";
+    // While true, the bytes up to the next newline belong to a line already dropped.
+    let dropping = false;
     for await (const chunk of stream) {
       buffer += decoder.decode(chunk, { stream: true });
       let newline = buffer.indexOf("\n");
       while (newline >= 0) {
         const line = buffer.slice(0, newline).trim();
         buffer = buffer.slice(newline + 1);
-        if (line.length > MAX_LINE_CHARS) return this.rejectOversize();
-        if (line) this.handleLine(line);
+        if (dropping) dropping = false;
+        else if (line.length > MAX_LINE_CHARS) this.reportOversize();
+        else if (line) this.handleLine(line);
         newline = buffer.indexOf("\n");
       }
-      if (buffer.length > MAX_LINE_CHARS) return this.rejectOversize();
+      if (buffer.length > MAX_LINE_CHARS) {
+        if (!dropping) this.reportOversize();
+        dropping = true;
+        buffer = "";
+      }
     }
     if (buffer.trim() && !this.closing) {
       this.handlers.onProtocolError(
@@ -183,11 +190,13 @@ export class JsonRpcPeer {
     }
   }
 
-  private rejectOversize(): void {
+  /** One huge message (say, a command's whole output) must not end the session. */
+  private reportOversize(): void {
     this.handlers.onProtocolError(
-      new Error(`Line from peer is too long (over ${MAX_LINE_CHARS} characters); closing the peer`),
+      new Error(
+        `Baton dropped one message from the agent: it was over ${MAX_LINE_CHARS} characters. If the agent waits on it, cancel the turn.`,
+      ),
     );
-    void this.close();
   }
 
   private async drainStderr(stream: ReadableStream<Uint8Array>): Promise<void> {
