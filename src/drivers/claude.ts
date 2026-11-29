@@ -269,6 +269,8 @@ export class ClaudeSession implements AgentSession {
     if (this.query) throw new Error("Session already started");
     const { cwd, executable, env = process.env, resumeSessionId, model } = this.options;
     const run = this.options.query ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
+    // close() can run while the SDK loads; spawning after it would leave a child nobody closes.
+    if (this.closing) throw new Error("session closed before it started");
     const query = run({
       prompt: this.inbox,
       options: {

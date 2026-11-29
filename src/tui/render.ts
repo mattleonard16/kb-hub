@@ -37,14 +37,31 @@ function listed(
   return lines;
 }
 
-function turnPane(s: TurnSnapshot, w: number, body: number): Line[] {
+/**
+ * The selected gate card shows its own gate and menu, and nothing else's: a session can wait on
+ * several gates, and the menu must belong to the gate the keys answer.
+ */
+function gateLines(s: TurnSnapshot, w: number, gateId: string | undefined): Line[] {
+  if (gateId !== undefined) {
+    const gate = s.gates.find((g) => g.id === gateId);
+    if (!gate) return [["this gate is no longer open"]];
+    const lines: Line[] = wrap(`▲ GATE ${gate.kind}: ${gate.summary}`, w).map((l) => [l, BOLD]);
+    return [...lines, [menuFor(gate.options)]];
+  }
+  if (s.gates.length === 0) return [];
+  const first = s.gates[0];
+  const lines: Line[] = first
+    ? wrap(`▲ GATE ${first.kind}: ${first.summary}`, w).map((l) => [l, BOLD])
+    : [];
+  const more = s.gates.length > 1 ? ` (+${s.gates.length - 1} more)` : "";
+  return [...lines, [`select its ▲ card to answer${more}`]];
+}
+
+function turnPane(s: TurnSnapshot, w: number, body: number, gateId?: string): Line[] {
   const out: Line[] = [
     [`${s.status} · ${s.model ?? "model unknown"} · ${s.sessionId?.slice(0, 8) ?? "no session"}`],
+    ...gateLines(s, w, gateId),
   ];
-  if (s.gate) {
-    for (const line of wrap(`▲ GATE ${s.gate.kind}: ${s.gate.summary}`, w)) out.push([line, BOLD]);
-    out.push([menuFor(s.gate.options)]);
-  }
   const tail: Line[] = s.errors.slice(-2).map((message) => [`! ${message}`]);
   if (s.usage) {
     const { inputTokens, outputTokens, totalTokens } = s.usage;
@@ -108,7 +125,8 @@ function rightPane(state: UiState, w: number, body: number): Line[] {
   const card = state.cards[state.selected];
   if (!card) return [];
   const turn = card.sessionKey ? state.turns[card.sessionKey] : undefined;
-  return turn ? turnPane(view(turn), w, body) : cardPane(card, w, body);
+  if (!turn) return cardPane(card, w, body);
+  return turnPane(view(turn), w, body, card.kind === "gate" ? card.ref : undefined);
 }
 
 const PANEL_MIN_BODY = 12;

@@ -447,3 +447,88 @@ describe("baton tui starts sessions", () => {
     expect(opens).toBe(0);
   });
 });
+
+describe("baton tui: review fixes", () => {
+  class IdStub extends StubSession {
+    readonly answered: string[] = [];
+    override async answerApproval(id: string, decision: unknown) {
+      this.answered.push(`${id}:${String(decision)}`);
+    }
+  }
+  const gateEvent = (id: string, summary: string): AgentEvent => ({
+    type: "approval-requested",
+    id,
+    kind: "command",
+    summary,
+    options: ["accept", "decline", "cancel"],
+    raw: null,
+  });
+  const opening = (stub: StubSession) => () => stub;
+  const live = (s: StubSession) => {
+    s.emit({ type: "session-started", vendor: "claude", sessionId: "sess-1", model: "m" });
+    s.emit({ type: "turn-started", turnId: "t1" });
+  };
+  const rightPane = (frame: string) =>
+    frame
+      .split("\n")
+      .map((line) => line.split("│")[1] ?? "")
+      .join("\n");
+
+  test("x on a running turn card says so and keeps the TUI and the session", async () => {
+    const r = rig();
+    const stub = new StubSession(live);
+    const done = launch(r, opening(stub));
+    begin(r, "hi");
+    await r.until(() => r.frame().includes("●"), "the live card");
+    r.press("x");
+    await r.until(() => r.frame().includes("a running turn closes when it ends"), "the notice");
+    expect(stub.closes).toBe(0);
+    r.end();
+    expect((await done).code).toBe(0);
+    expect(stub.closes).toBe(1);
+  });
+
+  test("two gates in one session: each card shows and answers only its own gate", async () => {
+    const r = rig();
+    const stub = new IdStub((s) => {
+      live(s);
+      s.emit(gateEvent("g1", "rm one"));
+      s.emit(gateEvent("g2", "rm two"));
+    });
+    const done = launch(r, opening(stub));
+    begin(r, "hi");
+    await r.until(() => (r.frame().match(/▲/g) ?? []).length >= 2, "two gate cards");
+    r.press("k", "k", "k");
+    await r.until(() => rightPane(r.frame()).includes("rm one"), "the first gate selected");
+    expect(rightPane(r.frame())).not.toContain("rm two");
+    r.press("a");
+    await r.until(() => stub.answered.length === 1, "the first answer");
+    expect(stub.answered).toEqual(["g1:accept"]);
+    await r.until(() => rightPane(r.frame()).includes("rm two"), "the second gate shown");
+    r.press("a");
+    await r.until(() => r.frame().includes("press enter first"), "the moved notice");
+    expect(stub.answered).toEqual(["g1:accept"]);
+    r.press("enter", "a");
+    await r.until(() => stub.answered.length === 2, "the second answer");
+    expect(stub.answered).toEqual(["g1:accept", "g2:accept"]);
+    r.end();
+    await done;
+  });
+
+  test("SIGTERM interrupts and closes every session before Baton exits", async () => {
+    const r = rig();
+    const stub = new StubSession(live);
+    const exits: number[] = [];
+    const done = runTui(ctxFor(r.repo), r.db, r.io, opening(stub), (code) => exits.push(code));
+    begin(r, "hi");
+    await r.until(() => r.frame().includes("●"), "the live card");
+    process.emit("SIGTERM");
+    await r.until(() => exits.length === 1, "the exit");
+    expect(exits).toEqual([143]);
+    expect(stub.interrupts).toBe(1);
+    expect(stub.closes).toBe(1);
+    r.end();
+    await done;
+    expect(process.listenerCount("SIGTERM")).toBe(0);
+  });
+});

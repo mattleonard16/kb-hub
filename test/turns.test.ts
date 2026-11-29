@@ -54,6 +54,7 @@ describe("turn compiler: recorded turns", () => {
       fileCount: 0,
       lastMessage: "done",
       messageCount: 1,
+      gates: [],
       errors: [],
       usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 },
     });
@@ -73,6 +74,7 @@ describe("turn compiler: recorded turns", () => {
       fileCount: 1,
       lastMessage: "working",
       messageCount: 1,
+      gates: [],
       errors: [],
       usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
     });
@@ -83,10 +85,21 @@ describe("turn compiler: gates", () => {
   test("a gate opens as waiting and the person's answer closes it", () => {
     const open = fold([started, gate("g1")]);
     expect(open.status).toBe("waiting");
-    expect(open.gate).toMatchObject({ id: "g1", summary: "ls" });
+    expect(open.gates).toMatchObject([{ id: "g1", summary: "ls" }]);
     const closed = apply(open, { type: "gate-answered", id: "g1", decision: "accept" });
     expect(closed.status).toBe("running");
-    expect(closed.gate).toBeUndefined();
+    expect(closed.gates).toEqual([]);
+  });
+
+  test("two gates stay open by id, and the turn waits until both close", () => {
+    const both = fold([started, gate("g1"), gate("g2")]);
+    expect(both.gates.map((g) => g.id)).toEqual(["g1", "g2"]);
+    const one = apply(both, { type: "gate-answered", id: "g2", decision: "accept" });
+    expect(one.gates.map((g) => g.id)).toEqual(["g1"]);
+    expect(one.status).toBe("waiting");
+    const none = apply(one, { type: "approval-resolved", id: "g1", reason: "gone" });
+    expect(none.gates).toEqual([]);
+    expect(none.status).toBe("running");
   });
 
   test("a withdrawn request closes the gate", () => {
@@ -96,7 +109,7 @@ describe("turn compiler: gates", () => {
       { type: "approval-resolved", id: "g1", reason: "gone" },
     ]);
     expect(closed.status).toBe("running");
-    expect(closed.gate).toBeUndefined();
+    expect(closed.gates).toEqual([]);
   });
 
   test("an answer or resolution for a different id leaves the gate open", () => {

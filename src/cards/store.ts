@@ -231,7 +231,7 @@ export class CardStore {
     for (const h of waiting) {
       changed += this.insertCard("handoff", h.id, null, "{}");
       this.remember(persistedKey("handoff", h.id), {
-        title: `handoff ${h.id}: ${h.goal || "(no goal yet)"}`,
+        title: clip(`handoff ${h.id}: ${h.goal || "(no goal yet)"}`, MAX_TITLE),
       });
     }
     const ids = new Set(waiting.map((h) => h.id));

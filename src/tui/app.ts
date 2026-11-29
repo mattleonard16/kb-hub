@@ -110,8 +110,7 @@ export function withTurn(state: UiState, sessionKey: string, input: TurnInput): 
 export function liveGate(state: UiState, card: Card | undefined): OpenGate | undefined {
   if (card?.kind !== "gate" || !card.sessionKey) return undefined;
   const turn = state.turns[card.sessionKey];
-  const gate = turn ? view(turn).gate : undefined;
-  return gate?.id === card.ref ? gate : undefined;
+  return turn ? view(turn).gates.find((gate) => gate.id === card.ref) : undefined;
 }
 
 const DIGIT = /^[1-9]$/;
@@ -196,7 +195,7 @@ function gateKey(state: UiState, key: string): Step {
   const gate = liveGate(state, card);
   if (card?.kind !== "gate") return note("select a gate to answer it");
   if (!gate || !card.sessionKey) return note("this gate is no longer open");
-  if (state.moved) return note("the selection moved to this gate: press enter to choose it");
+  if (state.moved) return note("the selection moved here: press enter first");
   const step = pressKey(gate, key, armed?.cardKey === card.key ? armed.key : undefined);
   switch (step.type) {
     case "confirm":
@@ -259,6 +258,7 @@ export function reduce(state: UiState, key: string): Step {
       const card = state.cards[state.selected];
       if (!card) return note("nothing selected");
       if (card.kind === "gate") return note("a gate closes only when you answer it");
+      if (card.key.startsWith("live:")) return note("a running turn closes when it ends");
       return { state: base, effects: [{ type: "done", key: card.key }] };
     }
     case "r":

@@ -423,6 +423,31 @@ describe("decodeKeys", () => {
     expect(decodeKeys("fix it\r\nadd docs")).toEqual(["paste:fix it\nadd docs"]);
   });
 
+  test("a paste end marker split across chunks still ends the paste", () => {
+    const decoder = new KeyDecoder();
+    expect(decoder.feed("\x1b[200~abc\x1b[20")).toEqual([]);
+    expect(decoder.feed("1~")).toEqual(["paste:abc"]);
+    expect(decoder.feed("q")).toEqual(["q"]);
+  });
+
+  test("a paste start marker split across chunks still starts a paste, and a lone ESC is Escape", () => {
+    const decoder = new KeyDecoder();
+    expect(decoder.feed("\x1b[20")).toEqual([]);
+    expect(decoder.feed("0~a\x1b[201~")).toEqual(["paste:a"]);
+    expect(decoder.feed("\x1b")).toEqual(["escape"]);
+  });
+
+  test("text after a paste end in the same read is paste, not keys", () => {
+    expect(decodeKeys("\x1b[200~foo\x1b[201~a")).toEqual(["paste:foo", "paste:a"]);
+  });
+
+  test("ctrl-c on its own ends a paste whose end marker never came", () => {
+    const decoder = new KeyDecoder();
+    expect(decoder.feed("\x1b[200~stuck")).toEqual([]);
+    expect(decoder.feed("\x03")).toEqual(["ctrl-c"]);
+    expect(decoder.feed("j")).toEqual(["j"]);
+  });
+
   test("a bracketed paste is one key even when it spans chunks", () => {
     const decoder = new KeyDecoder();
     expect(decoder.feed("\x1b[200~fix a")).toEqual([]);
@@ -622,15 +647,21 @@ describe("runTui", () => {
     expect(calls.closes).toBe(1);
   });
 
-  test("closes the terminal and returns code 1 when an effect throws", async () => {
+  test("an action that fails becomes a notice, and the TUI keeps running", async () => {
     const { repo, db } = await failingTestRepo();
+    const frames: string[] = [];
     const { io, calls } = fakeIo(async function* () {
       db.exec("DELETE FROM cards");
       yield "x";
+      await Bun.sleep(40);
+      yield "q";
     });
+    io.draw = (lines) => {
+      frames.push(lines.map(strip).join("\n"));
+    };
     const out = await runTui(ctxFor(repo), db, io);
-    expect(out.code).toBe(1);
-    expect(out.text).toContain("unknown card");
+    expect(out.code).toBe(0);
+    expect(frames.some((f) => f.includes("unknown card"))).toBe(true);
     expect(calls.closes).toBe(1);
   });
 });

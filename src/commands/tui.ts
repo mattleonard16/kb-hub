@@ -1,9 +1,10 @@
 import { basename } from "node:path";
 import { CardStore } from "../cards/store.ts";
+import { errorText } from "../drivers/events.ts";
 import type { Ledger } from "../ledger/db.ts";
 import { type Ctx, invalid, isPerson, type Outcome, ok } from "../lib/context.ts";
 import { openDriver } from "../run/open.ts";
-import { initialState, reduce, withCards, withTurn, withVerbs } from "../tui/app.ts";
+import { type Effect, initialState, reduce, withCards, withTurn, withVerbs } from "../tui/app.ts";
 import { render } from "../tui/render.ts";
 import { type TuiIo, terminalIo } from "../tui/screen.ts";
 import { LiveSessions, type Opener } from "../tui/sessions.ts";
@@ -12,6 +13,7 @@ import { requireRoot } from "./root.ts";
 import { runTest } from "./test.ts";
 
 const FRAME_MS = 16;
+const SIGNAL_CLOSE_MS = 3000;
 
 /**
  * `baton tui`: the inbox in a two-pane terminal. It starts an agent only when the person
@@ -23,6 +25,7 @@ export async function runTui(
   db: Ledger,
   io?: TuiIo,
   open: Opener = (driver, start) => openDriver(ctx, driver, start),
+  exit: (code: number) => void = (code) => process.exit(code),
 ): Promise<Outcome> {
   if (!isPerson(ctx)) {
     return invalid(
@@ -89,6 +92,43 @@ export async function runTui(
     reloadVerbs();
     schedule();
   });
+  const runEffect = async (effect: Exclude<Effect, { type: "quit" }>) => {
+    if (effect.type === "done") store.done(effect.key);
+    else if (effect.type === "refresh") store.refresh(ctx);
+    else if (effect.type === "start") {
+      const { type: _type, driver, ...what } = effect;
+      if ("handoff" in what) void sessions.start(driver, what).then(reloadVerbs);
+      else {
+        const { resume, ...prompt } = what;
+        void sessions.start(driver, prompt, resume).then(reloadVerbs);
+      }
+    } else if (effect.type === "test") startTest(effect.argv, `test: ${effect.argv.join(" ")}`);
+    else await sessions.answer(effect.sessionKey, effect.gateId, effect.decision);
+  };
+  // A hangup or kill must still interrupt and close each child, not only restore the terminal:
+  // a Codex child runs in its own process group, so the signal does not reach it.
+  let stopping = false;
+  const signals = { SIGTERM: 15, SIGHUP: 1 } as const;
+  const onSignal = Object.fromEntries(
+    Object.entries(signals).map(([name, number]) => [
+      name,
+      () => {
+        if (stopping) return;
+        stopping = true;
+        closed = true;
+        const done = () => {
+          screen.close();
+          exit(128 + number);
+        };
+        const backstop = setTimeout(done, SIGNAL_CLOSE_MS);
+        void sessions.closeAll().finally(() => {
+          clearTimeout(backstop);
+          done();
+        });
+      },
+    ]),
+  );
+  for (const [name, listener] of Object.entries(onSignal)) process.on(name, listener);
   try {
     paint();
     for await (const key of screen.keys()) {
@@ -98,19 +138,16 @@ export async function runTui(
       state = step.state;
       let quit = false;
       for (const effect of step.effects) {
-        if (effect.type === "quit") quit = true;
-        else if (effect.type === "done") store.done(effect.key);
-        else if (effect.type === "refresh") store.refresh(ctx);
-        else if (effect.type === "start") {
-          const { type: _type, driver, ...what } = effect;
-          if ("handoff" in what) void sessions.start(driver, what).then(reloadVerbs);
-          else {
-            const { resume, ...prompt } = what;
-            void sessions.start(driver, prompt, resume).then(reloadVerbs);
-          }
-        } else if (effect.type === "test") {
-          startTest(effect.argv, `test: ${effect.argv.join(" ")}`);
-        } else await sessions.answer(effect.sessionKey, effect.gateId, effect.decision);
+        if (effect.type === "quit") {
+          quit = true;
+          continue;
+        }
+        // One failed action is the person's to see, not a reason to end every live session.
+        try {
+          await runEffect(effect);
+        } catch (error) {
+          state = { ...state, notice: `baton: ${errorText(error)}` };
+        }
       }
       state = withCards(state, store.inbox());
       if (quit) break;
@@ -121,6 +158,7 @@ export async function runTui(
     return invalid({ ok: false, error: message }, `baton: ${message}`);
   } finally {
     closed = true;
+    for (const [name, listener] of Object.entries(onSignal)) process.off(name, listener);
     await sessions.closeAll();
     stopCards();
     if (timer) clearTimeout(timer);

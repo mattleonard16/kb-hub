@@ -54,22 +54,49 @@ export const PASTE = "paste:";
  */
 export class KeyDecoder {
   private paste: string | undefined;
+  /** The start of a paste marker that the end of the last chunk cut off. */
+  private carry = "";
 
   feed(chunk: string): string[] {
+    // Ctrl-C on its own always gets through, so a paste whose end marker never comes cannot
+    // lock the person out.
+    if (this.paste !== undefined && chunk === "\x03") {
+      this.paste = undefined;
+      this.carry = "";
+      return ["ctrl-c"];
+    }
     const keys: string[] = [];
-    let rest = chunk;
+    let rest = this.carry + chunk;
+    this.carry = "";
+    let pasted = false;
     while (rest) {
       if (this.paste !== undefined) {
         const end = rest.indexOf(PASTE_END);
-        this.paste = (this.paste + (end < 0 ? rest : rest.slice(0, end))).slice(0, MAX_PASTE);
-        if (end < 0) return keys;
-        keys.push(PASTE + this.paste);
+        if (end < 0) {
+          const keep = partialMarker(rest, PASTE_END, 1);
+          this.carry = rest.slice(rest.length - keep);
+          this.paste = (this.paste + rest.slice(0, rest.length - keep)).slice(0, MAX_PASTE);
+          return keys;
+        }
+        keys.push(PASTE + (this.paste + rest.slice(0, end)).slice(0, MAX_PASTE));
         this.paste = undefined;
+        pasted = true;
         rest = rest.slice(end + PASTE_END.length);
         continue;
       }
       const start = rest.indexOf(PASTE_START);
-      keys.push(...typed(start < 0 ? rest : rest.slice(0, start)));
+      let plain = start < 0 ? rest : rest.slice(0, start);
+      if (start < 0) {
+        // A lone ESC is the Escape key, so only "\x1b[" or longer waits for the next chunk.
+        const keep = partialMarker(plain, PASTE_START, 2);
+        this.carry = plain.slice(plain.length - keep);
+        plain = plain.slice(0, plain.length - keep);
+      }
+      // Text after a paste in the same read came with the paste, not from a key press.
+      if (pasted) {
+        const text = pasteText(plain);
+        if (text) keys.push(PASTE + text);
+      } else keys.push(...typed(plain));
       if (start < 0) return keys;
       this.paste = "";
       rest = rest.slice(start + PASTE_START.length);
@@ -78,14 +105,24 @@ export class KeyDecoder {
   }
 }
 
+/** How many characters at the end of text begin marker (at least min, else 0). */
+function partialMarker(text: string, marker: string, min: number): number {
+  for (let n = Math.min(marker.length - 1, text.length); n >= min; n--) {
+    if (marker.startsWith(text.slice(-n))) return n;
+  }
+  return 0;
+}
+
+function pasteText(chunk: string): string {
+  return plainKeys(chunk)
+    .map((key) => (key === "enter" ? "\n" : key === "tab" ? "\t" : NAMED.has(key) ? "" : key))
+    .join("");
+}
+
 function typed(chunk: string): string[] {
   const keys = plainKeys(chunk);
   const printable = keys.filter((key) => !NAMED.has(key)).length;
-  if (printable <= 1) return keys;
-  const text = keys.map((key) =>
-    key === "enter" ? "\n" : key === "tab" ? "\t" : NAMED.has(key) ? "" : key,
-  );
-  return [PASTE + text.join("")];
+  return printable <= 1 ? keys : [PASTE + pasteText(chunk)];
 }
 
 /** One chunk on its own; terminalIo keeps one KeyDecoder so a paste can span chunks. */
@@ -93,13 +130,14 @@ export function decodeKeys(chunk: string): string[] {
   return new KeyDecoder().feed(chunk);
 }
 
-const SIGNALS = { SIGTERM: 15, SIGHUP: 1 } as const;
-
-/** The real terminal: alternate screen, hidden cursor, raw stdin. close() puts it all back. */
+/**
+ * The real terminal: alternate screen, hidden cursor, bracketed paste, raw stdin. close() puts
+ * it all back, and so does process exit after a crash. runTui handles SIGTERM and SIGHUP, so it
+ * can close the sessions first.
+ */
 export function terminalIo(): TuiIo {
   const { stdin, stdout } = process;
   let closed = false;
-  const onSignal: Partial<Record<keyof typeof SIGNALS, () => void>> = {};
   const restore = () => {
     stdout.write("\x1b[?2004l\x1b[?25h\x1b[?1049l");
     stdin.setRawMode(false);
@@ -109,20 +147,9 @@ export function terminalIo(): TuiIo {
     if (closed) return;
     closed = true;
     process.off("exit", close);
-    for (const [name, listener] of Object.entries(onSignal)) {
-      if (listener) process.off(name, listener);
-    }
     restore();
   };
   process.on("exit", close);
-  for (const name of Object.keys(SIGNALS) as (keyof typeof SIGNALS)[]) {
-    const listener = () => {
-      close();
-      process.exit(128 + SIGNALS[name]);
-    };
-    onSignal[name] = listener;
-    process.on(name, listener);
-  }
   stdout.write("\x1b[?1049h\x1b[?25l\x1b[?2004h");
   stdin.setRawMode(true);
   stdin.setEncoding("utf8");

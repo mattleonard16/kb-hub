@@ -479,3 +479,19 @@ describe("claude driver: events", () => {
     expect(events.some((e) => e.type === "approval-resolved" && e.id === "t1")).toBe(true);
   });
 });
+
+describe("ClaudeSession lifecycle", () => {
+  test("a session closed before it starts never spawns Claude Code", async () => {
+    const fake = new FakeClaude();
+    let spawned = 0;
+    const { session } = makeSession(fake, {
+      query: (args) => {
+        spawned++;
+        return fake.query(args);
+      },
+    });
+    await session.close();
+    await expect(session.start()).rejects.toThrow("session closed before it started");
+    expect(spawned).toBe(0);
+  });
+});

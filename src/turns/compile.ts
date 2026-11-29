@@ -30,7 +30,8 @@ export type TurnSnapshot = {
   fileCount: number;
   lastMessage: string;
   messageCount: number;
-  gate?: OpenGate;
+  /** Open gates in request order: a session can wait on several at once. At most MAX_GATES. */
+  gates: OpenGate[];
   /** The last MAX_ERRORS messages. */
   errors: string[];
   usage?: TokenUsage;
@@ -51,6 +52,7 @@ export const MAX_SUMMARY = 4000;
 export const MAX_ERRORS = 20;
 export const MAX_ERROR = 500;
 export const MAX_PATH = 1000;
+export const MAX_GATES = 32;
 
 const clip = (text: string, max: number): string => (text.length > max ? text.slice(0, max) : text);
 
@@ -63,6 +65,7 @@ export function emptySnapshot(): TurnSnapshot {
     fileCount: 0,
     lastMessage: "",
     messageCount: 0,
+    gates: [],
     errors: [],
   };
 }
@@ -131,9 +134,11 @@ function applyCommand(
 
 function applyFiles(snapshot: TurnSnapshot, paths: string[]): TurnSnapshot {
   const files = [...snapshot.files];
+  const seen = new Set(files);
   let fileCount = snapshot.fileCount;
   for (const path of paths.slice(0, MAX_FILES).map((p) => clip(p, MAX_PATH))) {
-    if (files.includes(path)) continue;
+    if (seen.has(path)) continue;
+    seen.add(path);
     fileCount++;
     if (files.length < MAX_FILES) files.push(path);
   }
@@ -141,9 +146,10 @@ function applyFiles(snapshot: TurnSnapshot, paths: string[]): TurnSnapshot {
 }
 
 function closeGate(snapshot: TurnSnapshot, id: string): TurnSnapshot {
-  if (snapshot.gate?.id !== id) return snapshot;
-  const { gate: _gate, ...rest } = snapshot;
-  return { ...rest, status: snapshot.status === "waiting" ? "running" : snapshot.status };
+  if (!snapshot.gates.some((gate) => gate.id === id)) return snapshot;
+  const gates = snapshot.gates.filter((gate) => gate.id !== id);
+  const status = snapshot.status === "waiting" && gates.length === 0 ? "running" : snapshot.status;
+  return { ...snapshot, gates, status };
 }
 
 /** One step of the fold. */
@@ -172,20 +178,28 @@ export function apply(snapshot: TurnSnapshot, input: TurnInput): TurnSnapshot {
       return {
         ...snapshot,
         status: "waiting",
-        gate: {
-          id: input.id,
-          kind: input.kind,
-          summary: clip(input.summary, MAX_SUMMARY),
-          options: input.options,
-          ...(input.confirm === undefined ? {} : { confirm: input.confirm }),
-        },
+        gates: [
+          ...snapshot.gates.filter((gate) => gate.id !== input.id),
+          {
+            id: input.id,
+            kind: input.kind,
+            summary: clip(input.summary, MAX_SUMMARY),
+            options: input.options,
+            ...(input.confirm === undefined ? {} : { confirm: input.confirm }),
+          },
+        ].slice(-MAX_GATES),
       };
     case "approval-resolved":
     case "gate-answered":
       return closeGate(snapshot, input.id);
     case "turn-completed": {
-      const { gate: _gate, usage: _usage, ...rest } = snapshot;
-      return { ...rest, status: input.status, ...(input.usage ? { usage: input.usage } : {}) };
+      const { usage: _usage, ...rest } = snapshot;
+      return {
+        ...rest,
+        gates: [],
+        status: input.status,
+        ...(input.usage ? { usage: input.usage } : {}),
+      };
     }
     case "error":
       return {
@@ -197,8 +211,16 @@ export function apply(snapshot: TurnSnapshot, input: TurnInput): TurnSnapshot {
   }
 }
 
+// A Turn is never mutated, so its view can be kept: render and the reducer ask for it several
+// times per frame, and a fold of 500 deltas is not free.
+const views = new WeakMap<Turn, TurnSnapshot>();
+
 export function view(turn: Turn): TurnSnapshot {
-  return turn.deltas.reduce((state, delta) => apply(state, delta.input), turn.snapshot);
+  const cached = views.get(turn);
+  if (cached) return cached;
+  const state = turn.deltas.reduce((s, delta) => apply(s, delta.input), turn.snapshot);
+  views.set(turn, state);
+  return state;
 }
 
 /** Appends a delta. At MAX_DELTAS the deltas fold into a new snapshot, so memory stays bounded. */
