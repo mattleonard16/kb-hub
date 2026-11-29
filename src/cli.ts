@@ -13,6 +13,7 @@ import { runAgent } from "./commands/run.ts";
 import { start } from "./commands/start.ts";
 import { status } from "./commands/status.ts";
 import { runTest } from "./commands/test.ts";
+import { runTui } from "./commands/tui.ts";
 import { accept, prepareHandoff } from "./desk/actions.ts";
 import { type Ledger, openLedger } from "./ledger/db.ts";
 import { type Ctx, defaultCtx, type Outcome, ok, UsageError } from "./lib/context.ts";
@@ -36,6 +37,7 @@ An agent starts only when you ask for that session in your own terminal.
   baton lint [ids...]                     validate packets (exit 1 on a missing field)
   baton test -- <cmd...>                  run tests and record the result
   baton status                            who Baton thinks is running, and ledger counts
+  baton tui                               the inbox: what waits for you, and each turn
 
 Fields: --goal --acceptance (repeat) --state in-progress|blocked --next --observation (repeat)
         --verify <cmd> --dead-end (repeat) --decision (repeat) --constraint (repeat) --body
@@ -178,6 +180,9 @@ async function dispatch(
       return runTest(ctx, ledger(), after);
     case "status":
       return status(ctx, ledger());
+    case "tui":
+      if (values.json) throw new UsageError("baton tui has no --json output");
+      return runTui(ctx, ledger());
     default:
       throw new UsageError(`unknown command: ${cmd} (try baton help)`);
   }
