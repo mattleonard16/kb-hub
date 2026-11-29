@@ -13,18 +13,25 @@ export function cut(text: string, cols: number): string {
   return out;
 }
 
+/** Breaks at spaces; only a word wider than the pane is cut inside. */
 function wrapLine(line: string, cols: number): string[] {
   const rows: string[] = [];
   let current = "";
-  for (const { segment } of graphemes.segment(line)) {
-    if (current !== "" && width(current + segment) > cols) {
-      rows.push(current);
-      current = segment;
-    } else {
-      current += segment;
+  for (const word of line.split(/(?<= )/)) {
+    if (width((current + word).trimEnd()) <= cols) {
+      current += word;
+      continue;
     }
+    if (current) rows.push(current.trimEnd());
+    let rest = word;
+    while (width(rest.trimEnd()) > cols) {
+      const head = cut(rest, cols) || ([...graphemes.segment(rest)][0]?.segment ?? rest);
+      rows.push(head);
+      rest = rest.slice(head.length);
+    }
+    current = rest;
   }
-  rows.push(current);
+  rows.push(current.trimEnd());
   return rows;
 }
 

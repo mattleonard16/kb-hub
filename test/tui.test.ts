@@ -18,7 +18,7 @@ import {
 } from "../src/tui/app.ts";
 import { render, SGR_CODES } from "../src/tui/render.ts";
 import { decodeKeys, KeyDecoder, type TuiIo } from "../src/tui/screen.ts";
-import { width } from "../src/tui/text.ts";
+import { width, wrap } from "../src/tui/text.ts";
 import type { Verb } from "../src/verbs/store.ts";
 import { CLAUDE_ENV, ctxFor, memLedger, tempRepo } from "./helpers.ts";
 import { longTurn, recordClaudeTurn, recordCodexTurn } from "./turn-fixtures.ts";
@@ -463,6 +463,19 @@ describe("withCards", () => {
     store.done(selected?.key ?? "");
     state = withCards(state, store.inbox());
     expect(state.selected).toBe(0);
+  });
+});
+
+describe("wrap", () => {
+  test("breaks at spaces, so a word is never split across lines", () => {
+    expect(wrap("Running the tests again.", 22)).toEqual(["Running the tests", "again."]);
+  });
+
+  test("cuts only a word wider than the pane, and every row fits", () => {
+    const rows = wrap("ab supercalifragilistic cd", 8);
+    expect(rows).toEqual(["ab", "supercal", "ifragili", "stic cd"]);
+    for (const row of rows) expect(width(row)).toBeLessThanOrEqual(8);
+    for (const row of wrap("漢字漢字漢字 x", 3)) expect(width(row)).toBeLessThanOrEqual(3);
   });
 });
 

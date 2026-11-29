@@ -16,8 +16,9 @@ import type { Verb } from "../src/verbs/store.ts";
  * Prints a few frames of baton tui in real colors, built from the pure functions only: no
  * driver starts and the terminal mode does not change. Usage: bun scripts/tui-preview.ts [cols] [rows]
  */
-const cols = Number(Bun.argv[2] ?? 100);
-const rows = Number(Bun.argv[3] ?? 28);
+// Defaults to the terminal's own size, so the preview looks like baton tui will.
+const cols = Number(Bun.argv[2] ?? process.stdout.columns ?? 100);
+const rows = Number(Bun.argv[3] ?? Math.max(12, (process.stdout.rows ?? 29) - 1));
 if (!Number.isInteger(cols) || !Number.isInteger(rows)) {
   console.error("usage: bun scripts/tui-preview.ts [cols] [rows]");
   process.exit(2);
