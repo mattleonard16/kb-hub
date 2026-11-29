@@ -28,6 +28,7 @@ Then, day to day:
 | `baton prepare handoff`, then `baton handoff edit h-3` to fill and redline it | `baton handoff create --goal ... --acceptance ... --next ... --observation ...` |
 | `baton run "fix the failing test"`: start one Codex turn (or Claude Code with `--driver claude`), watch its events, answer each approval with one key (`--resume <id>`, `--handoff h-3`) | |
 | `baton start`: where you stopped (branch, dirty files, last test, waiting handoffs) | `baton handoff read h-3` |
+| `baton tui`: the inbox. Cards on the left (open gates, live and finished turns, waiting handoffs, failing tests), the selected one on the right. `n` types a prompt and Enter starts it, `a`/`d`/`c` answer the selected gate, digits run your own most used actions in this repo | |
 
 ## Where things live
 
