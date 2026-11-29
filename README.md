@@ -30,6 +30,8 @@ Then, day to day:
 | `baton start`: where you stopped (branch, dirty files, last test, waiting handoffs) | `baton handoff read h-3` |
 | `baton tui`: the inbox. Cards on the left (open gates, live and finished turns, waiting handoffs, failing tests), the selected one on the right. `n` types a prompt and Enter starts it, `a`/`d`/`c` answer the selected gate, digits run your own most used actions in this repo | |
 
+While an inbox test runs, wait for its result before quitting with `q`, or press Ctrl-C to stop the test and quit. Interruptions leave the test result empty.
+
 ## Where things live
 
 - `.baton/handoffs/` in each repo: packets and their revision history. **Gitignored by default.** Baton only serves packets it wrote on this machine, so a packet committed to git (say, in someone else's branch) is refused, whatever it claims.

@@ -405,7 +405,12 @@ function promptBox(state: UiState, w: number): Row[] {
     h: 3,
     border: CYAN,
     title: [sp(` ${name} `, BOLD)],
-    right: [sp(" enter start · tab driver · esc cancel ", DIM)],
+    right: [
+      sp(
+        state.resume ? " enter resume · esc cancel " : " enter start · tab driver · esc cancel ",
+        DIM,
+      ),
+    ],
     body: [
       [
         sp(" "),
@@ -493,6 +498,11 @@ function chips(pairs: [key: string, label: string][]): Row[] {
 function footerChips(state: UiState): Row[] {
   if (state.helpBox) return chips([["any key", "close help"]]);
   if (state.mode === "prompt") {
+    if (state.resume)
+      return chips([
+        ["enter", "resume"],
+        ["esc", "cancel"],
+      ]);
     return chips([
       ["enter", "start"],
       ["tab", "driver"],

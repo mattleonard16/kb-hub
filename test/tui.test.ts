@@ -439,6 +439,24 @@ describe("withTurn", () => {
     expect(keys).toContain("s10");
     expect(keys).not.toContain("s4");
   });
+
+  test("preserves the waiting gate of an older live session when finished turns pile up", () => {
+    const store = newStore();
+    store.openLive("waiting", "waiting");
+    store.openGate("waiting", GATE, null);
+    let state = withTurn(initialState("repo", store.inbox()), "waiting", GATE);
+    for (let i = 0; i < 25; i++) {
+      state = withTurn(state, `finished${i}`, {
+        type: "turn-completed",
+        turnId: "t",
+        status: "completed",
+      });
+    }
+    expect(Object.keys(state.turns)).toHaveLength(21);
+    expect(reduce(state, "d").effects).toEqual([
+      { type: "answer", sessionKey: "waiting", gateId: GATE.id, decision: "decline" },
+    ]);
+  });
 });
 
 describe("withCards", () => {

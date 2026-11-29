@@ -6,6 +6,7 @@ import type { Ledger } from "../ledger/db.ts";
 import { type Ctx, invalid, isPerson, type Outcome, ok, UsageError } from "../lib/context.ts";
 import { sanitize } from "../lib/sanitize.ts";
 import { createPacket, isHandoffId, latestRepoRun } from "../packet/store.ts";
+import { handoffInstruction } from "../run/prompt.ts";
 import { recordVerb } from "../verbs/store.ts";
 
 /**
@@ -104,14 +105,15 @@ export function prepareHandoff(ctx: Ctx, db: Ledger, flags: CreateFlags): Outcom
   const todo = result.issues.length > 0;
   const lines = [`baton: wrote ${rel}`];
   if (todo) lines.push(`Fill in the TODO fields first: baton handoff edit ${result.id}`);
-  lines.push(`Then give the next agent: Read ${rel} and continue.`);
+  const instruction = handoffInstruction(result.id);
+  lines.push(`Then give the next agent: ${instruction}`);
   return ok(
     {
       ok: true,
       id: result.id,
       path: rel,
       needs: result.issues,
-      instruction: `Read ${rel} and continue.`,
+      instruction,
     },
     lines.join("\n"),
   );

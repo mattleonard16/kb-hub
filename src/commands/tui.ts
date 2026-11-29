@@ -41,6 +41,7 @@ export async function runTui(
   store.refresh(ctx);
   let state = withVerbs(initialState(basename(root), store.inbox()), topVerbs(db, root, MAX_VERBS));
   let closed = false;
+  let activeTest: { controller: AbortController; done: Promise<void> } | undefined;
 
   const screen = io ?? terminalIo();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -58,17 +59,25 @@ export async function runTui(
   const startTest = (argv: string[], label: string) => {
     state = { ...state, testing: true, notice: `running ${label}…` };
     const finish = (notice: string) => {
+      activeTest = undefined;
       if (closed) return;
-      store.refresh(ctx);
-      state = { ...withCards(state, store.inbox()), testing: false, notice };
-      reloadVerbs();
+      state = { ...state, testing: false, notice };
+      try {
+        store.refresh(ctx);
+        state = withCards(state, store.inbox());
+        reloadVerbs();
+      } catch (error) {
+        state = { ...state, notice: `baton: ${errorText(error)}` };
+      }
       schedule();
     };
     // The child gets no stdin: in raw mode it would read the person's keys.
-    runTest(ctx, db, argv, true, "ignore").then(
+    const controller = new AbortController();
+    const done = runTest(ctx, db, argv, true, "ignore", controller.signal).then(
       (outcome) => finish(outcome.text.split("\n")[0] ?? ""),
       (error) => finish(error instanceof Error ? error.message : String(error)),
     );
+    activeTest = { controller, done };
   };
   const stopResize = screen.onResize(schedule);
   const sessions = new LiveSessions({
@@ -92,6 +101,14 @@ export async function runTui(
     reloadVerbs();
     schedule();
   });
+  let shutdown: Promise<void> | undefined;
+  const closeChildren = () => {
+    if (!shutdown) {
+      activeTest?.controller.abort();
+      shutdown = Promise.all([activeTest?.done, sessions.closeAll()]).then(() => undefined);
+    }
+    return shutdown;
+  };
   const runEffect = async (effect: Exclude<Effect, { type: "quit" }>) => {
     if (effect.type === "done") store.done(effect.key);
     else if (effect.type === "refresh") store.refresh(ctx);
@@ -121,10 +138,11 @@ export async function runTui(
           exit(128 + number);
         };
         const backstop = setTimeout(done, SIGNAL_CLOSE_MS);
-        void sessions.closeAll().finally(() => {
+        const finish = () => {
           clearTimeout(backstop);
           done();
-        });
+        };
+        void closeChildren().then(finish, finish);
       },
     ]),
   );
@@ -160,13 +178,16 @@ export async function runTui(
     return invalid({ ok: false, error: message }, `baton: ${message}`);
   } finally {
     closed = true;
-    await sessions.closeAll();
-    // Kept until the sessions are closed: a hangup during a slow close must still close them.
-    for (const [name, listener] of Object.entries(onSignal)) process.off(name, listener);
-    stopCards();
-    if (timer) clearTimeout(timer);
-    stopResize();
-    screen.close();
+    try {
+      await closeChildren();
+    } finally {
+      // Kept until the sessions are closed: a hangup during a slow close must still close them.
+      for (const [name, listener] of Object.entries(onSignal)) process.off(name, listener);
+      stopCards();
+      if (timer) clearTimeout(timer);
+      stopResize();
+      screen.close();
+    }
   }
   return ok({ cards: state.cards.length }, "");
 }

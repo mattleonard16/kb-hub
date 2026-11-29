@@ -250,5 +250,6 @@ export class LiveSessions {
     void live.session
       .close()
       .catch((error) => this.o.onNotice(`could not close: ${message(error)}`));
+    this.o.store.refresh(this.o.ctx);
   }
 }

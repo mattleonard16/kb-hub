@@ -74,8 +74,10 @@ export async function runTest(
   cmd: string[],
   quiet = false,
   stdin: "inherit" | "ignore" = "inherit",
+  signal?: AbortSignal,
 ): Promise<Outcome> {
   if (cmd.length === 0) throw new UsageError("usage: baton test -- <command> [args...]");
+  signal?.throwIfAborted();
   const root = requireRoot(ctx);
   const commit = headCommit(root);
   const dirty = dirtyFiles(root).length > 0;
@@ -86,7 +88,16 @@ export async function runTest(
     stdin,
     stdout: "pipe",
     stderr: "pipe",
+    detached: signal !== undefined,
   });
+  const cancel = () => {
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+    } catch {
+      proc.kill("SIGKILL");
+    }
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
   let output = "";
   const pump = async (stream: ReadableStream<Uint8Array>, sink: NodeJS.WriteStream) => {
     const decoder = new TextDecoder();
@@ -97,8 +108,14 @@ export async function runTest(
       if (!quiet) sink.write(text);
     }
   };
-  await Promise.all([pump(proc.stdout, process.stdout), pump(proc.stderr, process.stderr)]);
-  const exitCode = await proc.exited;
+  let exitCode: number;
+  try {
+    await Promise.all([pump(proc.stdout, process.stdout), pump(proc.stderr, process.stderr)]);
+    exitCode = await proc.exited;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+  signal?.throwIfAborted();
   const duration = Math.round(performance.now() - started);
   output = output.slice(-MAX_OUTPUT_CHARS);
   const counts = parseCounts(output, exitCode);

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { realpathSync, rmSync } from "node:fs";
-import { handoffCreate } from "../src/commands/handoff.ts";
+import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { handoffCreate, handoffRead } from "../src/commands/handoff.ts";
 import { runTest } from "../src/commands/test.ts";
 import { runTui } from "../src/commands/tui.ts";
 import { ClaudeSession } from "../src/drivers/claude.ts";
@@ -11,7 +12,7 @@ import type { TuiIo } from "../src/tui/screen.ts";
 import { MAX_GATES } from "../src/turns/compile.ts";
 import { recordVerb } from "../src/verbs/store.ts";
 import { assistant, FakeClaude, initMessage, resultMessage, toolResult } from "./fake-claude.ts";
-import { CLAUDE_ENV, ctxFor, memLedger, sh, tempRepo } from "./helpers.ts";
+import { CLAUDE_ENV, CODEX_ENV, ctxFor, memLedger, sh, tempRepo } from "./helpers.ts";
 
 const strip = (line: string) =>
   SGR_CODES.reduce((text, code) => text.replaceAll(`\x1b[${code}m`, ""), line);
@@ -96,10 +97,12 @@ class StubSession implements AgentSession {
   closes = 0;
   readonly answers: string[] = [];
   private readonly listeners: AgentEventListener[] = [];
-  constructor(private readonly script: (s: StubSession) => void = () => undefined) {}
+  constructor(
+    private readonly script: (s: StubSession, prompt: string) => void = () => undefined,
+  ) {}
   async start() {}
-  async send() {
-    this.script(this);
+  async send(prompt: string) {
+    this.script(this, prompt);
   }
   onEvent(listener: AgentEventListener) {
     this.listeners.push(listener);
@@ -172,9 +175,9 @@ describe("baton tui grown panel", () => {
   test("a resume shortcut, typing and Enter open a session with that id and count the resume", async () => {
     const r = rig();
     recordVerb(r.db, realpathSync(r.repo), "resume", "claude sess-abcdef123", new Date());
-    const starts: SessionStart[] = [];
-    const open = (_driver: Driver, start: SessionStart) => {
-      starts.push(start);
+    const starts: { driver: Driver; resume?: string }[] = [];
+    const open = (driver: Driver, start: SessionStart) => {
+      starts.push({ driver, resume: start.resume });
       return new StubSession((s) =>
         s.emit({ type: "session-started", vendor: "claude", sessionId: "sess-abcdef123" }),
       );
@@ -184,10 +187,11 @@ describe("baton tui grown panel", () => {
     r.press("1");
     await r.until(() => r.frame().includes("resume sess-abc"), "the resume prompt");
     expect(starts).toEqual([]);
+    r.press("tab");
     r.type("go");
     r.press("enter");
     await r.until(() => countOf(r, "resume") === 2, "the resume verb");
-    expect(starts.map((s) => s.resume)).toEqual(["sess-abcdef123"]);
+    expect(starts).toEqual([{ driver: "claude", resume: "sess-abcdef123" }]);
     await r.until(() => r.frame().includes("claude: resume sess-abc"), "the live card title");
     r.press("q");
     await done;
@@ -209,6 +213,74 @@ describe("baton tui grown panel", () => {
     r.press("q");
     await done;
   });
+
+  test("quit waits for the shortcut test to record its result", async () => {
+    const r = rig();
+    const release = join(r.repo, "release");
+    const argv = ["sh", "-c", 'while [ ! -f "$1" ]; do sleep 0.05; done', "sh", release];
+    recordVerb(r.db, realpathSync(r.repo), "test", JSON.stringify(argv), new Date());
+    const done = launch(r, () => "no agent here");
+    try {
+      r.press("1", "1", "q");
+      await r.until(() => r.frame().includes("press Ctrl-C to stop it"), "the blocked quit");
+      expect(r.db.query("SELECT id FROM test_results").all()).toEqual([]);
+      writeFileSync(release, "");
+      await r.until(() => r.frame().includes("test 1 passed"), "the recorded result");
+      r.press("q");
+      expect((await done).code).toBe(0);
+    } finally {
+      r.end();
+      await done;
+    }
+  });
+
+  test.each(["SIGTERM", "ctrl-c"] as const)(
+    "%s stops the shortcut's child process without recording a result",
+    async (key) => {
+      const r = rig();
+      const ready = join(r.repo, "ready");
+      const release = join(r.repo, "release");
+      const marker = join(r.repo, "finished");
+      const argv = [
+        "sh",
+        "-c",
+        'sh -c \'touch "$1"; while [ ! -f "$2" ]; do sleep 0.05; done; touch "$3"\' sh "$@" & wait',
+        "sh",
+        ready,
+        release,
+        marker,
+      ];
+      recordVerb(r.db, realpathSync(r.repo), "test", JSON.stringify(argv), new Date());
+      const exits: number[] = [];
+      const done = runTui(
+        ctxFor(r.repo),
+        r.db,
+        r.io,
+        () => "no agent",
+        (code) => exits.push(code),
+      );
+      try {
+        r.press("1", "1");
+        await r.until(() => existsSync(ready), "the child process start");
+        if (key === "SIGTERM") {
+          process.emit("SIGTERM");
+          await r.until(() => exits.length === 1, "the exit");
+          expect(exits).toEqual([143]);
+        } else {
+          r.press(key);
+          expect((await done).code).toBe(0);
+        }
+        writeFileSync(release, "");
+        await Bun.sleep(150);
+        expect(existsSync(marker)).toBe(false);
+        expect(r.db.query("SELECT id FROM test_results").all()).toEqual([]);
+      } finally {
+        if (!existsSync(release)) writeFileSync(release, "");
+        r.end();
+        await done;
+      }
+    },
+  );
 });
 
 describe("baton tui starts sessions", () => {
@@ -411,6 +483,50 @@ describe("baton tui starts sessions", () => {
     expect(opens).toBe(0);
     r.press("q");
     await done;
+  });
+
+  test("continuing a handoff asks for a receipt and clears the card after the turn", async () => {
+    const r = rig();
+    const made = handoffCreate(ctxFor(r.repo, CLAUDE_ENV), r.db, {
+      goal: "ship it",
+      acceptance: ["a"],
+      next: "n",
+      observation: ["a passes"],
+    });
+    expect(made.code).toBe(0);
+    let prompt = "";
+    let receipt: number | undefined;
+    const done = launch(
+      r,
+      () =>
+        new StubSession((s, sent) => {
+          prompt = sent;
+          s.emit({
+            type: "session-started",
+            vendor: "codex",
+            sessionId: CODEX_ENV.CODEX_THREAD_ID,
+          });
+          s.emit({ type: "turn-started", turnId: "t1" });
+          receipt = handoffRead(ctxFor(r.repo, CODEX_ENV), r.db, "h-1").code;
+          s.emit({ type: "turn-completed", turnId: "t1", status: "completed" });
+        }),
+    );
+    try {
+      await r.until(() => r.frame().includes("handoff h-1"), "the waiting handoff");
+      r.press("enter", "enter");
+      await r.until(() => turnRows(r).length === 1, "the completed turn");
+      expect(prompt).toContain("baton handoff read h-1");
+      expect(receipt).toBe(0);
+      expect(r.db.query("SELECT state FROM cards WHERE kind = 'handoff'").get()).toEqual({
+        state: "done",
+      });
+      expect(
+        r.db.query("SELECT r.session_id FROM handoffs h JOIN runs r ON r.id = h.to_run").get(),
+      ).toEqual({ session_id: CODEX_ENV.CODEX_THREAD_ID });
+    } finally {
+      r.end();
+      await done;
+    }
   });
 
   test("the ledger records the run and the verb, and no table holds the prompt", async () => {

@@ -151,12 +151,19 @@ function moveTo(state: UiState, target: number): UiState {
   return { ...state, unseen, cards, selected: cards.findIndex((card) => card.key === to) };
 }
 
-/** Keeps the turns of the MAX_TURNS most recently updated sessions. */
+/** Keeps every live session and a bounded history of finished turns. */
 export function withTurn(state: UiState, sessionKey: string, input: TurnInput): UiState {
   const turn = compile(state.turns[sessionKey] ?? emptyTurn(), input);
   const { [sessionKey]: _old, ...others } = state.turns;
-  const recent = Object.entries({ ...others, [sessionKey]: turn }).slice(-MAX_TURNS);
-  return { ...state, turns: Object.fromEntries(recent) };
+  const live = new Set(
+    state.cards.filter((card) => card.key.startsWith("live:")).map((card) => card.ref),
+  );
+  const turns = Object.entries({ ...others, [sessionKey]: turn });
+  const recent = new Set(turns.filter(([key]) => !live.has(key)).slice(-MAX_TURNS));
+  return {
+    ...state,
+    turns: Object.fromEntries(turns.filter((entry) => live.has(entry[0]) || recent.has(entry))),
+  };
 }
 
 /** The gate a gate card stands for, if its session still waits on it. */
@@ -213,7 +220,7 @@ function promptKey(state: UiState, key: string): Step {
     const { handoff: _handoff, resume: _resume, ...rest } = base;
     return { state: { ...rest, mode: "inbox", input: "" }, effects: [] };
   }
-  if (key === "tab") return stay({ driver: otherDriver(state.driver) });
+  if (key === "tab") return state.resume ? stay({}) : stay({ driver: otherDriver(state.driver) });
   if (key.startsWith(PASTE)) {
     return stay({ input: (state.input + key.slice(PASTE.length)).slice(0, MAX_INPUT) });
   }
@@ -322,6 +329,8 @@ export function reduce(state: UiState, key: string): Step {
       return { state: base, effects: [{ type: "refresh" }] };
     case "q":
     case "ctrl-c":
+      if (key === "q" && state.testing)
+        return note("Test running. Wait or press Ctrl-C to stop it and quit.");
       return { state: base, effects: [{ type: "quit" }] };
     default:
       return { state: base, effects: [] };

@@ -65,7 +65,7 @@ describe("prepare", () => {
     const { repo, db, person } = await deskWithWork();
     const out = prepareHandoff(person, db, {});
     expect(out.code).toBe(0);
-    expect(out.text).toContain("Read .baton/handoffs/h-1.md and continue.");
+    expect(out.text).toContain("Run `baton handoff read h-1` and continue from the packet.");
     const text = readFileSync(join(repo, ".baton/handoffs/h-1.md"), "utf8");
     expect(text).toContain("vendor: claude-code");
     expect(text).toContain("verify_cmd:");
