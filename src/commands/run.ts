@@ -1,12 +1,16 @@
-import { ClaudeSession } from "../drivers/claude.ts";
-import { CodexSession } from "../drivers/codex.ts";
 import type { AgentEvent, AgentSession } from "../drivers/types.ts";
 import { ensureRun, type Ledger } from "../ledger/db.ts";
 import { type Ctx, invalid, isPerson, type Outcome, ok, UsageError } from "../lib/context.ts";
 import { isHandoffId, loadPacket, untrustedReason } from "../packet/store.ts";
+import { answerable, answerLine, type Gate, gateLine, menuFor, pressKey } from "../run/gates.ts";
+import {
+  type Driver,
+  definedEnv,
+  ledgerVendor,
+  openDriver,
+  type SessionStart,
+} from "../run/open.ts";
 import { requireRoot } from "./root.ts";
-
-export type Driver = "codex" | "claude";
 
 export type RunArgs = {
   words: string[];
@@ -15,12 +19,6 @@ export type RunArgs = {
   resume?: string | undefined;
   handoff?: string | undefined;
   json: boolean;
-};
-
-export type SessionStart = {
-  cwd: string;
-  env: Record<string, string>;
-  resume?: string | undefined;
 };
 
 /**
@@ -33,61 +31,10 @@ export type RunIo = {
   open?: (driver: Driver, start: SessionStart) => AgentSession;
 };
 
-const KEYS: [key: string, decision: string, label: string][] = [
-  ["a", "accept", "approve"],
-  ["s", "acceptForSession", "approve for session"],
-  ["d", "decline", "deny"],
-  ["c", "cancel", "cancel turn"],
-];
-const CHOICES: Record<string, string> = Object.fromEntries(KEYS.map(([k, d]) => [k, d]));
-const menuFor = (options: unknown[]) =>
-  `  ${KEYS.filter(([, d]) => options.includes(d))
-    .map(([k, , label]) => `[${k}] ${label}`)
-    .join("  ")}`;
-const SENT: Record<string, string> = {
-  accept: "approved",
-  acceptForSession: "approved for this session",
-  decline: "denied",
-  cancel: "turn cancelled",
-};
 // The lines kept for --json. A long turn must not grow them without end.
 const MAX_LINES = 2000;
-// Control characters, newlines, Unicode format characters (bidi overrides, zero-width) and
-// line separators can hide or reorder part of a command the person approves, so a gate shows
-// each of them escaped, on one line.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matching them is the point
-const HIDDEN = /[\x00-\x1f\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/gu;
-const visible = (text: string) =>
-  text.replace(HIDDEN, (ch) => {
-    const code = ch.codePointAt(0) ?? 0;
-    const hex = code.toString(16).toUpperCase();
-    return code <= 0xff
-      ? `\\x${hex.toLowerCase().padStart(2, "0")}`
-      : `<U+${hex.padStart(4, "0")}>`;
-  });
 // The driver reports a dead child as an error event and never sends turn-completed after it.
 const CHILD_EXITED = /exited unexpectedly/;
-
-function startCommand(ctx: Ctx): { binary?: string; args?: string[] } {
-  const parts = ctx.env.BATON_CODEX_CMD?.split(" ").filter(Boolean);
-  return parts?.length ? { binary: parts[0] as string, args: parts.slice(1) } : {};
-}
-
-export function parseDriver(value: string | undefined): Driver {
-  if (value === undefined || value === "codex") return "codex";
-  if (value === "claude") return "claude";
-  throw new UsageError("--driver must be claude or codex");
-}
-
-/** The real driver for a run, or why it cannot start. */
-function openDriver(ctx: Ctx, driver: Driver, start: SessionStart): AgentSession | string {
-  if (driver === "codex")
-    return new CodexSession({ ...start, resumeThreadId: start.resume, ...startCommand(ctx) });
-  const executable = Bun.which("claude", { PATH: ctx.env.PATH ?? "" });
-  if (!executable)
-    return "cannot find claude on PATH. Install Claude Code and sign in with claude.";
-  return new ClaudeSession({ ...start, executable, resumeSessionId: start.resume });
-}
 
 function promptFor(root: string, db: Ledger, args: RunArgs): string | Outcome {
   const text = args.words.join(" ").trim();
@@ -169,7 +116,6 @@ class EventQueue {
   }
 }
 
-type Gate = Extract<AgentEvent, { type: "approval-requested" }>;
 type GateResult = "answered" | "unsupported" | "no-key" | { withdrawn: string };
 
 /** Remembers which gates the server withdrew, and wakes a person's wait for a key. */
@@ -202,7 +148,7 @@ async function handleGate(
   say: (l: string) => void,
   withdrawals: Withdrawals,
 ): Promise<GateResult> {
-  if (gate.kind === "other" || gate.options.length === 0) {
+  if (!answerable(gate)) {
     say("  this request type is not supported yet; the turn is cancelled");
     await session.interrupt();
     return "unsupported";
@@ -222,18 +168,20 @@ async function handleGate(
     const key = await nextKey();
     if (typeof key === "object") return key;
     if (key === undefined) return "no-key";
-    const decision = CHOICES[key];
-    if (decision === undefined || !gate.options.includes(decision)) continue;
-    if (gate.confirm && decision.startsWith("accept")) {
-      say(`  this one needs a second key: press ${key} again to approve`);
+    let step = pressKey(gate, key);
+    if (step.type === "ignore") continue;
+    if (step.type === "confirm") {
+      say(step.line);
       const again = await nextKey();
       if (typeof again === "object") return again;
       if (again === undefined) return "no-key";
-      if (again !== key) continue;
+      step = pressKey(gate, again, step.key);
     }
+    if (step.type !== "answer") continue;
+    const { decision } = step;
     try {
       await session.answerApproval(gate.id, decision);
-      say(`  → ${SENT[decision] ?? decision}`);
+      say(answerLine(decision));
     } catch (error) {
       const reason = withdrawals.reason(gate.id);
       if (reason === undefined) throw error;
@@ -289,7 +237,7 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
     for (;;) {
       const event = await queue.next();
       if (event.type === "approval-requested") {
-        say(`▲ GATE ${event.kind}: ${visible(event.summary)}`);
+        say(gateLine(event));
         const result = await handleGate(session, event, { out: say, keys }, say, withdrawals);
         if (typeof result === "object") {
           say(`  gate withdrawn: ${result.withdrawn}`);
@@ -311,7 +259,7 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
         ensureRun(
           db,
           {
-            vendor: event.vendor === "claude" ? "claude-code" : "codex",
+            vendor: ledgerVendor(event.vendor),
             model: event.model ?? "unknown",
             session_id: event.sessionId,
             cli_version: null,
@@ -341,10 +289,4 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
   if (failed === undefined && summary.status === "completed") return ok(data, "");
   const reason = failed ?? `turn ${summary.status ?? "did not complete"}`;
   return invalid({ ...data, ok: false, error: reason }, `baton: ${reason}`);
-}
-
-function definedEnv(ctx: Ctx): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(ctx.env).filter((e): e is [string, string] => e[1] !== undefined),
-  );
 }

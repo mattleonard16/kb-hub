@@ -9,13 +9,14 @@ import {
   lint,
 } from "./commands/handoff.ts";
 import { init } from "./commands/init.ts";
-import { parseDriver, runAgent } from "./commands/run.ts";
+import { runAgent } from "./commands/run.ts";
 import { start } from "./commands/start.ts";
 import { status } from "./commands/status.ts";
 import { runTest } from "./commands/test.ts";
 import { accept, prepareHandoff } from "./desk/actions.ts";
 import { type Ledger, openLedger } from "./ledger/db.ts";
 import { type Ctx, defaultCtx, type Outcome, ok, UsageError } from "./lib/context.ts";
+import { parseDriver } from "./run/open.ts";
 
 export const HELP = `baton: a local workspace that starts and drives Codex and Claude Code sessions
 (baton run). It also has handoff packets, redlines and an outcome ledger.
