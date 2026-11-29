@@ -58,7 +58,11 @@ export type GateStep =
   | { type: "ignore" };
 
 /** One key press at a gate. `armed` is the key a pending second-key confirm waits for. */
-export function pressKey(gate: Gate, key: string, armed?: string): GateStep {
+export function pressKey(
+  gate: Pick<Gate, "options" | "confirm">,
+  key: string,
+  armed?: string,
+): GateStep {
   if (armed !== undefined) {
     const pending = CHOICES[armed];
     return key === armed && pending !== undefined

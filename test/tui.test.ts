@@ -9,7 +9,7 @@ import type { AgentEvent } from "../src/drivers/types.ts";
 import type { Ledger } from "../src/ledger/db.ts";
 import { initialState, reduce, type UiState, withCards, withTurn } from "../src/tui/app.ts";
 import { render } from "../src/tui/render.ts";
-import { decodeKeys, type TuiIo } from "../src/tui/screen.ts";
+import { decodeKeys, KeyDecoder, type TuiIo } from "../src/tui/screen.ts";
 import { width } from "../src/tui/text.ts";
 import { CLAUDE_ENV, ctxFor, memLedger, tempRepo } from "./helpers.ts";
 import { longTurn, recordClaudeTurn, recordCodexTurn } from "./turn-fixtures.ts";
@@ -212,6 +212,169 @@ describe("reduce", () => {
   });
 });
 
+describe("reduce: prompt mode", () => {
+  const typeInto = (state: UiState, ...keys: string[]) =>
+    keys.reduce((s, key) => reduce(s, key).state, state);
+  const inPrompt = () => typeInto(initialState("repo", []), "n");
+
+  test("n opens an empty prompt, and printable keys including a, d, c, q, j, x are text", () => {
+    const state = typeInto(inPrompt(), "a", "d", "c", "q", "j", "x", " ", "é");
+    expect(state.mode).toBe("prompt");
+    expect(state.input).toBe("adcqjx é");
+    for (const key of ["a", "d", "c", "q", "j", "x"])
+      expect(reduce(inPrompt(), key).effects).toEqual([]);
+  });
+
+  test("backspace drops the last grapheme, and the input stops at 4000 characters", () => {
+    expect(typeInto(inPrompt(), "a", "👨‍👩‍👧", "backspace").input).toBe("a");
+    const long = typeInto(inPrompt(), ...Array.from({ length: 4100 }, () => "x"));
+    expect(long.input).toHaveLength(4000);
+  });
+
+  test("escape and ctrl-c leave the prompt and clear it, and ctrl-c does not quit", () => {
+    for (const key of ["escape", "ctrl-c"]) {
+      const out = reduce(typeInto(inPrompt(), "h", "i"), key);
+      expect(out.effects).toEqual([]);
+      expect(out.state).toMatchObject({ mode: "inbox", input: "" });
+    }
+  });
+
+  test("tab toggles the driver in both modes", () => {
+    const state = initialState("repo", []);
+    expect(state.driver).toBe("codex");
+    expect(reduce(state, "tab").state.driver).toBe("claude");
+    expect(reduce(reduce(inPrompt(), "tab").state, "tab").state.driver).toBe("codex");
+  });
+
+  test("enter with a prompt gives a start effect and returns to the inbox", () => {
+    const state = reduce(typeInto(inPrompt(), "t", "tab", "h", "i"), "enter");
+    expect(state.effects).toEqual([{ type: "start", driver: "claude", prompt: "thi" }]);
+    expect(state.state).toMatchObject({ mode: "inbox", input: "" });
+  });
+
+  test("enter with an empty prompt starts nothing", () => {
+    const out = reduce(typeInto(inPrompt(), " "), "enter");
+    expect(out.effects).toEqual([]);
+    expect(out.state.mode).toBe("prompt");
+    expect(out.state.notice).toBe("type a prompt first");
+  });
+
+  test("enter on a handoff card opens the prompt for it, and enter starts that handoff", () => {
+    const base = initialState("repo", []);
+    const card = { ...putTurn(newStore(), "s", "t"), kind: "handoff" as const, ref: "h-3" };
+    const open = reduce({ ...base, cards: [card] }, "enter").state;
+    expect(open).toMatchObject({ mode: "prompt", handoff: "h-3", input: "" });
+    expect(reduce(open, "enter").effects).toEqual([
+      { type: "start", driver: "codex", handoff: "h-3" },
+    ]);
+  });
+});
+
+describe("reduce: gate keys", () => {
+  const OPTIONS = ["accept", "decline", "cancel"];
+  function gateState(over: Partial<GateEvent> = {}) {
+    const store = newStore();
+    const gate = { ...GATE, options: OPTIONS, ...over };
+    store.openGate("s1", gate, null);
+    return withEvents(initialState("repo", store.inbox()), "s1", [gate]);
+  }
+
+  test("a, d and c on a gate card answer it with that decision", () => {
+    expect(reduce(gateState(), "a").effects).toEqual([
+      { type: "answer", sessionKey: "s1", gateId: "g1", decision: "accept" },
+    ]);
+    expect(reduce(gateState(), "d").effects[0]).toMatchObject({ decision: "decline" });
+    expect(reduce(gateState(), "c").effects[0]).toMatchObject({ decision: "cancel" });
+  });
+
+  test("a key the gate does not offer does nothing", () => {
+    expect(reduce(gateState(), "s")).toEqual({ state: gateState(), effects: [] });
+  });
+
+  test("a confirm gate arms on the first a, answers on the second, and disarms on another key", () => {
+    const armed = reduce(gateState({ confirm: true }), "a");
+    expect(armed.effects).toEqual([]);
+    expect(armed.state.armed).toEqual({ cardKey: "gate:s1:g1", key: "a" });
+    expect(armed.state.notice).toContain("press a again");
+    expect(reduce(armed.state, "a").effects).toEqual([
+      { type: "answer", sessionKey: "s1", gateId: "g1", decision: "accept" },
+    ]);
+    expect(reduce(armed.state, "a").state.armed).toBeUndefined();
+    const disarmed = reduce(armed.state, "d");
+    expect(disarmed.effects).toEqual([]);
+    expect(disarmed.state.armed).toBeUndefined();
+    expect(disarmed.state.notice).toBe("not approved: press the same key twice to approve");
+  });
+
+  test("a paste answers no gate, and in a prompt it is text", () => {
+    const pasted = reduce(gateState(), "paste:a\nd");
+    expect(pasted.effects).toEqual([]);
+    expect(pasted.state.notice).toContain("a paste is not a key");
+    const prompt = reduce(reduce(gateState(), "n").state, "paste:fix a\nand d").state;
+    expect(prompt).toMatchObject({ mode: "prompt", input: "fix a\nand d" });
+  });
+
+  test("a gate the selection falls to after another closes needs enter before a key answers it", () => {
+    const store = newStore();
+    const first = { ...GATE, options: OPTIONS };
+    const second = { ...GATE, id: "g2", options: OPTIONS };
+    store.openGate("s1", first, null);
+    store.openGate("s2", second, null);
+    let state = withEvents(initialState("repo", store.inbox()), "s1", [first]);
+    state = withEvents(state, "s2", [second]);
+    expect(state.cards[state.selected]?.key).toBe("gate:s1:g1");
+    store.closeGate("s1", "g1");
+    state = withCards(state, store.inbox());
+    expect(state.cards[state.selected]?.key).toBe("gate:s2:g2");
+    const stray = reduce(state, "a");
+    expect(stray.effects).toEqual([]);
+    expect(stray.state.notice).toContain("press enter");
+    const chosen = reduce(stray.state, "enter").state;
+    expect(reduce(chosen, "a").effects).toEqual([
+      { type: "answer", sessionKey: "s2", gateId: "g2", decision: "accept" },
+    ]);
+  });
+
+  test("movement clears the armed key", () => {
+    const armed = reduce(gateState({ confirm: true }), "a").state;
+    expect(reduce(armed, "j").state.armed).toBeUndefined();
+  });
+
+  test("a key on a non-gate card answers nothing", () => {
+    const out = reduce(initialState("repo", cards()), "a");
+    expect(out.effects).toEqual([]);
+    expect(out.state.notice).toBe("select a gate to answer it");
+  });
+
+  function cards() {
+    const store = newStore();
+    putTurn(store, "s1", "one");
+    return store.inbox();
+  }
+
+  test("a gate card whose session has no open gate answers nothing", () => {
+    const store = newStore();
+    store.openGate("s1", GATE, null);
+    const out = reduce(initialState("repo", store.inbox()), "a");
+    expect(out.effects).toEqual([]);
+    expect(out.state.notice).toBe("this gate is no longer open");
+  });
+});
+
+describe("withTurn", () => {
+  test("keeps the turns of the 20 most recent sessions", () => {
+    let state = initialState("repo", []);
+    for (let i = 0; i < 25; i++) {
+      state = withTurn(state, `s${i}`, { type: "turn-started", turnId: "t" });
+    }
+    state = withTurn(state, "s10", { type: "turn-started", turnId: "t2" });
+    const keys = Object.keys(state.turns);
+    expect(keys).toHaveLength(20);
+    expect(keys).toContain("s10");
+    expect(keys).not.toContain("s4");
+  });
+});
+
 describe("withCards", () => {
   test("keeps the selection on the same card key after the list changes", () => {
     const store = newStore();
@@ -244,10 +407,19 @@ describe("decodeKeys", () => {
     expect(decodeKeys("\x7f")).toEqual(["backspace"]);
     expect(decodeKeys("\x03\x04")).toEqual(["ctrl-c", "ctrl-d"]);
     expect(decodeKeys("\x1b")).toEqual(["escape"]);
+    expect(decodeKeys("\t")).toEqual(["tab"]);
   });
 
-  test("splits one chunk into several keys and drops other control bytes", () => {
-    expect(decodeKeys("jj\x00k\x07x\x1b[3~é")).toEqual(["j", "j", "k", "x", "é"]);
+  test("a chunk with several printable keys is one paste, without its control bytes", () => {
+    expect(decodeKeys("jj\x00k\x07x\x1b[3~é")).toEqual(["paste:jjkxé"]);
+    expect(decodeKeys("fix it\r\nadd docs")).toEqual(["paste:fix it\nadd docs"]);
+  });
+
+  test("a bracketed paste is one key even when it spans chunks", () => {
+    const decoder = new KeyDecoder();
+    expect(decoder.feed("\x1b[200~fix a")).toEqual([]);
+    expect(decoder.feed("\nand d\x1b[201~")).toEqual(["paste:fix a\nand d"]);
+    expect(decoder.feed("j")).toEqual(["j"]);
   });
 });
 

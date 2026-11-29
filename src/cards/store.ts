@@ -68,6 +68,7 @@ const persistedKey = (kind: string, ref: string) => `${kind}:${ref}`;
  */
 export class CardStore {
   private readonly gates = new Map<string, Card>();
+  private readonly live = new Map<string, Card>();
   private readonly memory = new Map<string, Memory>();
   private readonly listeners = new Set<() => void>();
 
@@ -78,7 +79,7 @@ export class CardStore {
   ) {}
 
   inbox(limit = 200): Card[] {
-    const cards = [...this.gates.values()].slice(0, limit);
+    const cards = [...this.gates.values(), ...this.live.values()].slice(0, limit);
     if (cards.length >= limit) return cards;
     const rows = this.db
       .query<CardRow, { repo: string; limit: number }>(
@@ -90,8 +91,8 @@ export class CardStore {
   }
 
   get(key: string): Card | undefined {
-    const gate = this.gates.get(key);
-    if (gate) return gate;
+    const open = this.gates.get(key) ?? this.live.get(key);
+    if (open) return open;
     const row = this.rowByKey(key);
     return row ? this.toCard(row) : undefined;
   }
@@ -115,6 +116,31 @@ export class CardStore {
     this.gates.set(card.key, card);
     this.emit();
     return card;
+  }
+
+  openLive(sessionKey: string, title: string): Card {
+    const at = this.now().toISOString();
+    const card: Card = {
+      key: `live:${sessionKey}`,
+      kind: "turn",
+      ref: sessionKey,
+      sessionKey,
+      runId: null,
+      state: "open",
+      status: "running",
+      paths: [],
+      counts: {},
+      title: clip(title, MAX_TITLE),
+      created: at,
+      updated: at,
+    };
+    this.live.set(card.key, card);
+    this.emit();
+    return card;
+  }
+
+  closeLive(sessionKey: string): void {
+    if (this.live.delete(`live:${sessionKey}`)) this.emit();
   }
 
   closeGate(sessionKey: string, gateId: string): void {
@@ -181,8 +207,10 @@ export class CardStore {
   }
 
   done(key: string): void {
-    if (this.gates.has(key) || key.startsWith("gate:")) {
-      throw new Error(`a gate card closes only when it is answered or withdrawn: ${key}`);
+    if (this.gates.has(key) || key.startsWith("gate:") || key.startsWith("live:")) {
+      throw new Error(
+        `this card closes only when its gate is answered or its session ends: ${key}`,
+      );
     }
     const row = this.rowByKey(key);
     if (!row) throw new Error(`unknown card: ${key}`);

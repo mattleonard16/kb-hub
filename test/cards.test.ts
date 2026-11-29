@@ -115,6 +115,36 @@ describe("gate cards", () => {
   });
 });
 
+describe("live cards", () => {
+  test("sit between gate cards and persisted cards, and close on closeLive", () => {
+    const store = newStore();
+    store.putTurn(turn());
+    const live = store.openLive("s1", "claude: fix it");
+    store.openGate("s1", gate("g1"), null);
+    expect(live).toMatchObject({
+      key: "live:s1",
+      kind: "turn",
+      ref: "s1",
+      sessionKey: "s1",
+      status: "running",
+      title: "claude: fix it",
+    });
+    expect(store.inbox().map((c) => c.key)).toEqual(["gate:s1:g1", "live:s1", "turn:sess:t1"]);
+    store.closeLive("s1");
+    expect(store.get("live:s1")).toBeUndefined();
+    expect(store.inbox().map((c) => c.kind)).toEqual(["gate", "turn"]);
+  });
+
+  test("never reach the table, and done() refuses them", () => {
+    const db = memLedger();
+    const store = new CardStore(db, "/repo", clock());
+    const live = store.openLive("s1", "PROMPT-SECRET");
+    expect(db.query("SELECT COUNT(*) AS n FROM cards").get()).toEqual({ n: 0 });
+    expect(() => store.done(live.key)).toThrow();
+    expect(store.get(live.key)).toBeDefined();
+  });
+});
+
 describe("putTurn", () => {
   test("upserts on session and turn, and caps paths at 200", () => {
     const db = memLedger();

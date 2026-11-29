@@ -1,7 +1,7 @@
 import type { AgentEvent, AgentSession } from "../drivers/types.ts";
 import { ensureRun, type Ledger } from "../ledger/db.ts";
 import { type Ctx, invalid, isPerson, type Outcome, ok, UsageError } from "../lib/context.ts";
-import { isHandoffId, loadPacket, untrustedReason } from "../packet/store.ts";
+import { isHandoffId } from "../packet/store.ts";
 import { answerable, answerLine, type Gate, gateLine, menuFor, pressKey } from "../run/gates.ts";
 import {
   type Driver,
@@ -10,6 +10,7 @@ import {
   openDriver,
   type SessionStart,
 } from "../run/open.ts";
+import { handoffPrompt } from "../run/prompt.ts";
 import { recordVerb } from "../verbs/store.ts";
 import { requireRoot } from "./root.ts";
 
@@ -41,12 +42,13 @@ function promptFor(root: string, db: Ledger, args: RunArgs): string | Outcome {
   const text = args.words.join(" ").trim();
   if (args.handoff) {
     if (text) throw new UsageError("give a prompt or --handoff, not both");
-    const id = args.handoff;
-    if (!isHandoffId(id)) throw new UsageError("expected a handoff id like h-1");
-    if (!loadPacket(root, id)) return invalid({ ok: false }, `baton: no packet ${id}`);
-    const untrusted = untrustedReason(db, root, id);
-    if (untrusted) return invalid({ ok: false, untrusted: true }, `baton: refused. ${untrusted}`);
-    return `Read .baton/handoffs/${id}.md and continue.`;
+    const result = handoffPrompt(root, db, args.handoff);
+    if ("prompt" in result) return result.prompt;
+    if (!isHandoffId(args.handoff)) throw new UsageError(result.error);
+    return invalid(
+      result.untrusted ? { ok: false, untrusted: true } : { ok: false },
+      `baton: ${result.error}`,
+    );
   }
   if (!text)
     throw new UsageError(

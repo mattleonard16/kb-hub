@@ -1,5 +1,15 @@
 import type { Card } from "../cards/store.ts";
-import { compile, emptyTurn, type Turn, type TurnInput } from "../turns/compile.ts";
+import { pressKey } from "../run/gates.ts";
+import type { Driver } from "../run/open.ts";
+import {
+  compile,
+  emptyTurn,
+  type OpenGate,
+  type Turn,
+  type TurnInput,
+  view,
+} from "../turns/compile.ts";
+import { PASTE } from "./screen.ts";
 
 export type UiState = {
   repo: string;
@@ -7,41 +17,160 @@ export type UiState = {
   selected: number;
   /** Keyed by sessionKey; a card with a sessionKey shows its session's turn. */
   turns: Record<string, Turn>;
+  mode: "inbox" | "prompt";
+  input: string;
+  driver: Driver;
+  /** The key a gate card waits for a second time before it approves. */
+  armed?: { cardKey: string; key: string };
+  /** Set in prompt mode when Enter starts a session from this handoff. */
+  handoff?: string;
+  /**
+   * The selection landed on a gate card without the person moving it (the card they had
+   * selected went away). A gate key then answers nothing until they move or press Enter, so a
+   * repeated key meant for the last gate cannot answer the next one unseen.
+   */
+  moved?: boolean;
   notice?: string;
 };
 
-export type Effect = { type: "quit" } | { type: "refresh" } | { type: "done"; key: string };
+export type Effect =
+  | { type: "quit" }
+  | { type: "refresh" }
+  | { type: "done"; key: string }
+  | { type: "start"; driver: Driver; prompt: string }
+  | { type: "start"; driver: Driver; handoff: string }
+  | { type: "answer"; sessionKey: string; gateId: string; decision: string };
+
+export const MAX_INPUT = 4000;
+const MAX_TURNS = 20;
+const GATE_KEYS = new Set(["a", "s", "d", "c"]);
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export function initialState(repo: string, cards: Card[]): UiState {
-  return { repo, cards, selected: 0, turns: {} };
+  return { repo, cards, selected: 0, turns: {}, mode: "inbox", input: "", driver: "codex" };
 }
 
 export function withCards(state: UiState, cards: Card[]): UiState {
   const key = state.cards[state.selected]?.key;
   const kept = key === undefined ? -1 : cards.findIndex((card) => card.key === key);
-  const selected = kept >= 0 ? kept : Math.max(0, Math.min(state.selected, cards.length - 1));
-  return { ...state, cards, selected };
+  if (kept >= 0) return { ...state, cards, selected: kept };
+  const selected = Math.max(0, Math.min(state.selected, cards.length - 1));
+  return { ...state, cards, selected, moved: cards[selected]?.kind === "gate" };
 }
 
+/** Keeps the turns of the MAX_TURNS most recently updated sessions. */
 export function withTurn(state: UiState, sessionKey: string, input: TurnInput): UiState {
   const turn = compile(state.turns[sessionKey] ?? emptyTurn(), input);
-  return { ...state, turns: { ...state.turns, [sessionKey]: turn } };
+  const { [sessionKey]: _old, ...others } = state.turns;
+  const recent = Object.entries({ ...others, [sessionKey]: turn }).slice(-MAX_TURNS);
+  return { ...state, turns: Object.fromEntries(recent) };
 }
 
-export function reduce(state: UiState, key: string): { state: UiState; effects: Effect[] } {
+/** The gate a gate card stands for, if its session still waits on it. */
+export function liveGate(state: UiState, card: Card | undefined): OpenGate | undefined {
+  if (card?.kind !== "gate" || !card.sessionKey) return undefined;
+  const turn = state.turns[card.sessionKey];
+  const gate = turn ? view(turn).gate : undefined;
+  return gate?.id === card.ref ? gate : undefined;
+}
+
+const otherDriver = (driver: Driver): Driver => (driver === "codex" ? "claude" : "codex");
+
+type Step = { state: UiState; effects: Effect[] };
+
+function promptKey(state: UiState, key: string): Step {
   const { notice: _cleared, ...base } = state;
+  const stay = (next: Partial<UiState>): Step => ({ state: { ...base, ...next }, effects: [] });
+  if (key === "escape" || key === "ctrl-c") {
+    const { handoff: _handoff, ...rest } = base;
+    return { state: { ...rest, mode: "inbox", input: "" }, effects: [] };
+  }
+  if (key === "tab") return stay({ driver: otherDriver(state.driver) });
+  if (key.startsWith(PASTE)) {
+    return stay({ input: (state.input + key.slice(PASTE.length)).slice(0, MAX_INPUT) });
+  }
+  if (key === "backspace") {
+    const kept = [...graphemes.segment(state.input)].slice(0, -1).map((s) => s.segment);
+    return stay({ input: kept.join("") });
+  }
+  if (key === "enter") {
+    const { handoff, input, driver } = state;
+    if (!handoff && !input.trim()) return stay({ notice: "type a prompt first" });
+    const { handoff: _handoff, ...rest } = base;
+    return {
+      state: { ...rest, mode: "inbox", input: "" },
+      effects: [
+        { type: "start", driver, ...(handoff ? { handoff } : { prompt: input.trim() }) } as Effect,
+      ],
+    };
+  }
+  const printable = [...graphemes.segment(key)].length === 1;
+  if (!printable) return stay({});
+  return stay({ input: (state.input + key).slice(0, MAX_INPUT) });
+}
+
+function gateKey(state: UiState, key: string): Step {
+  const { notice: _cleared, armed, ...base } = state;
+  const card = state.cards[state.selected];
+  const note = (notice: string): Step => ({ state: { ...base, notice }, effects: [] });
+  const gate = liveGate(state, card);
+  if (card?.kind !== "gate") return note("select a gate to answer it");
+  if (!gate || !card.sessionKey) return note("this gate is no longer open");
+  if (state.moved) return note("the selection moved to this gate: press enter to choose it");
+  const step = pressKey(gate, key, armed?.cardKey === card.key ? armed.key : undefined);
+  switch (step.type) {
+    case "confirm":
+      return {
+        state: { ...base, armed: { cardKey: card.key, key: step.key }, notice: step.line.trim() },
+        effects: [],
+      };
+    case "answer":
+      return {
+        state: base,
+        effects: [
+          {
+            type: "answer",
+            sessionKey: card.sessionKey,
+            gateId: card.ref,
+            decision: step.decision,
+          },
+        ],
+      };
+    case "disarm":
+      return note("not approved: press the same key twice to approve");
+    default:
+      return { state: base, effects: [] };
+  }
+}
+
+export function reduce(state: UiState, key: string): Step {
+  if (state.mode === "prompt") return promptKey(state, key);
+  if (GATE_KEYS.has(key)) return gateKey(state, key);
+  const { notice: _cleared, armed: _armed, ...base } = state;
+  // Only the person's own move or Enter shows they chose the selected card.
+  const { moved: _moved, ...chosen } = base;
   const last = state.cards.length - 1;
   const note = (notice: string) => ({ state: { ...base, notice }, effects: [] });
+  if (key.startsWith(PASTE)) return note("a paste is not a key here: press n to type a prompt");
   switch (key) {
     case "j":
     case "down":
       return {
-        state: { ...base, selected: Math.min(state.selected + 1, Math.max(0, last)) },
+        state: { ...chosen, selected: Math.min(state.selected + 1, Math.max(0, last)) },
         effects: [],
       };
     case "k":
     case "up":
-      return { state: { ...base, selected: Math.max(state.selected - 1, 0) }, effects: [] };
+      return { state: { ...chosen, selected: Math.max(state.selected - 1, 0) }, effects: [] };
+    case "n":
+      return { state: { ...base, mode: "prompt", input: "" }, effects: [] };
+    case "tab":
+      return { state: { ...base, driver: otherDriver(state.driver) }, effects: [] };
+    case "enter": {
+      const card = state.cards[state.selected];
+      if (card?.kind !== "handoff") return { state: chosen, effects: [] };
+      return { state: { ...chosen, mode: "prompt", input: "", handoff: card.ref }, effects: [] };
+    }
     case "x": {
       const card = state.cards[state.selected];
       if (!card) return note("nothing selected");

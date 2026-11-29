@@ -1,8 +1,8 @@
 import type { Card, CardKind } from "../cards/store.ts";
-import { menuFor } from "../run/gates.ts";
+import { menuFor, visible } from "../run/gates.ts";
 import { type TurnSnapshot, view } from "../turns/compile.ts";
-import type { UiState } from "./app.ts";
-import { fit, wrap } from "./text.ts";
+import { liveGate, type UiState } from "./app.ts";
+import { fit, width, wrap } from "./text.ts";
 
 const INVERSE = "\x1b[7m";
 const BOLD = "\x1b[1m";
@@ -10,7 +10,10 @@ const DIM = "\x1b[2m";
 const RESET = "\x1b[0m";
 
 const GLYPH: Record<CardKind, string> = { gate: "▲", turn: "■", handoff: "⇄", test: "✗" };
-const HINTS = " j/k move  x done  r refresh  q quit";
+const LIVE_GLYPH = "●";
+const GATE_HINTS = "  j/k move  q quit";
+const PROMPT_HINTS = " enter start · tab driver · esc cancel";
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /** A pane line is text plus an optional SGR prefix; the text is escaped when it is fitted. */
 type Line = [text: string, style?: string];
@@ -104,9 +107,32 @@ function leftPane(state: UiState, w: number, body: number): string[] {
   const top = state.selected >= body ? state.selected - body + 1 : 0;
   return state.cards.slice(top, top + body).map((card, i) => {
     const selected = top + i === state.selected;
-    const text = fit(`${selected ? "▸ " : "  "}${GLYPH[card.kind]} ${card.title}`, w);
+    const glyph = card.key.startsWith("live:") ? LIVE_GLYPH : GLYPH[card.kind];
+    const text = fit(`${selected ? "▸ " : "  "}${glyph} ${card.title}`, w);
     return selected ? styled(text, INVERSE) : text;
   });
+}
+
+/** The end of the typed text stays visible, so the person sees what they are typing. */
+function promptFooter(state: UiState, cols: number): string {
+  const hints = `${state.handoff ? ` handoff ${state.handoff} ·` : ""}${PROMPT_HINTS}`;
+  const tail = state.notice ? `${hints}  ·  ${state.notice}` : hints;
+  const room = Math.max(12, cols - width(visible(tail)));
+  const prefix = `${state.driver} › `;
+  const typed = [...graphemes.segment(visible(state.input))].map((s) => s.segment);
+  const shown = typed.slice(-Math.max(0, room - width(prefix))).join("");
+  return fit(`${prefix}${shown}`, room) + tail;
+}
+
+function footerFor(state: UiState, cols: number): string {
+  if (state.mode === "prompt") return promptFooter(state, cols);
+  const gate = liveGate(state, state.cards[state.selected]);
+  const hints = gate
+    ? state.moved
+      ? " enter choose this gate  j/k move  q quit"
+      : `${menuFor(gate.options)}${GATE_HINTS}`
+    : ` j/k move  n new  tab ${state.driver}  x done  r refresh  q quit`;
+  return state.notice ? `${hints}  ·  ${state.notice}` : hints;
 }
 
 /** Exactly `rows` lines of exactly `cols` columns once the four SGR codes are removed. */
@@ -122,13 +148,12 @@ export function render(state: UiState, size: { cols: number; rows: number }): st
   const open = state.cards.filter((card) => card.state === "open").length;
   const left = leftPane(state, leftWidth, body);
   const right = rightPane(state, rightWidth - 1, body);
-  const footer = state.notice ? `${HINTS}  ·  ${state.notice}` : HINTS;
   return [
-    styled(fit(` baton · ${state.repo} · ${open} waiting`, cols), INVERSE),
+    styled(fit(` baton · ${state.repo} · ${open} waiting · ${state.driver}`, cols), INVERSE),
     ...Array.from({ length: body }, (_, i) => {
       const [text = "", style] = right[i] ?? [];
       return `${left[i] ?? fit("", leftWidth)}│${styled(fit(` ${text}`, rightWidth), style)}`;
     }),
-    styled(fit(footer, cols), DIM),
+    styled(fit(footerFor(state, cols), cols), DIM),
   ];
 }

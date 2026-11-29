@@ -2,18 +2,26 @@ import { basename } from "node:path";
 import { CardStore } from "../cards/store.ts";
 import type { Ledger } from "../ledger/db.ts";
 import { type Ctx, invalid, isPerson, type Outcome, ok } from "../lib/context.ts";
-import { initialState, reduce, withCards } from "../tui/app.ts";
+import { openDriver } from "../run/open.ts";
+import { initialState, reduce, withCards, withTurn } from "../tui/app.ts";
 import { render } from "../tui/render.ts";
 import { type TuiIo, terminalIo } from "../tui/screen.ts";
+import { LiveSessions, type Opener } from "../tui/sessions.ts";
 import { requireRoot } from "./root.ts";
 
 const FRAME_MS = 16;
 
 /**
- * `baton tui`: the inbox in a two-pane terminal. It starts no agent and answers no gate; it
- * shows the cards and marks persisted ones done on the person's key.
+ * `baton tui`: the inbox in a two-pane terminal. It starts an agent only when the person
+ * presses Enter on a prompt, and answers a gate only on the person's key. `open` replaces the
+ * real drivers in tests.
  */
-export async function runTui(ctx: Ctx, db: Ledger, io?: TuiIo): Promise<Outcome> {
+export async function runTui(
+  ctx: Ctx,
+  db: Ledger,
+  io?: TuiIo,
+  open: Opener = (driver, start) => openDriver(ctx, driver, start),
+): Promise<Outcome> {
   if (!isPerson(ctx)) {
     return invalid(
       { ok: false, reason: ctx.identity.agent ? "agent-session" : "no-terminal" },
@@ -38,17 +46,43 @@ export async function runTui(ctx: Ctx, db: Ledger, io?: TuiIo): Promise<Outcome>
     timer ??= setTimeout(paint, FRAME_MS);
   };
   const stopResize = screen.onResize(schedule);
+  const sessions = new LiveSessions({
+    ctx,
+    db,
+    root,
+    store,
+    open,
+    onInput: (sessionKey, input) => {
+      state = withCards(withTurn(state, sessionKey, input), store.inbox());
+      schedule();
+    },
+    onNotice: (notice) => {
+      state = { ...state, notice };
+      schedule();
+    },
+  });
+  const stopCards = store.onChange(() => {
+    state = withCards(state, store.inbox());
+    schedule();
+  });
   try {
     paint();
     for await (const key of screen.keys()) {
       const step = reduce(state, key);
+      // Set before the effects run: they report through the same state, and a later write of
+      // step.state would drop a notice or a turn event they produced.
+      state = step.state;
       let quit = false;
       for (const effect of step.effects) {
         if (effect.type === "quit") quit = true;
         else if (effect.type === "done") store.done(effect.key);
-        else store.refresh(ctx);
+        else if (effect.type === "refresh") store.refresh(ctx);
+        else if (effect.type === "start") {
+          const { type: _type, driver, ...what } = effect;
+          void sessions.start(driver, what);
+        } else await sessions.answer(effect.sessionKey, effect.gateId, effect.decision);
       }
-      state = withCards(step.state, store.inbox());
+      state = withCards(state, store.inbox());
       if (quit) break;
       schedule();
     }
@@ -56,6 +90,8 @@ export async function runTui(ctx: Ctx, db: Ledger, io?: TuiIo): Promise<Outcome>
     const message = error instanceof Error ? error.message : String(error);
     return invalid({ ok: false, error: message }, `baton: ${message}`);
   } finally {
+    await sessions.closeAll();
+    stopCards();
     if (timer) clearTimeout(timer);
     stopResize();
     screen.close();
