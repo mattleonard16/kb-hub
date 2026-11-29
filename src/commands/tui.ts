@@ -132,6 +132,8 @@ export async function runTui(
   try {
     paint();
     for await (const key of screen.keys()) {
+      // During signal shutdown a key could start a session that the shutdown never closes.
+      if (stopping) continue;
       const step = reduce(state, key);
       // Set before the effects run: they report through the same state, and a later write of
       // step.state would drop a notice or a turn event they produced.
@@ -158,8 +160,9 @@ export async function runTui(
     return invalid({ ok: false, error: message }, `baton: ${message}`);
   } finally {
     closed = true;
-    for (const [name, listener] of Object.entries(onSignal)) process.off(name, listener);
     await sessions.closeAll();
+    // Kept until the sessions are closed: a hangup during a slow close must still close them.
+    for (const [name, listener] of Object.entries(onSignal)) process.off(name, listener);
     stopCards();
     if (timer) clearTimeout(timer);
     stopResize();

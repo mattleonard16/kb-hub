@@ -56,17 +56,32 @@ export class KeyDecoder {
   private paste: string | undefined;
   /** The start of a paste marker that the end of the last chunk cut off. */
   private carry = "";
+  /** Ctrl-C ended a paste early: the rest of it is dropped until its end marker comes. */
+  private draining = false;
 
   feed(chunk: string): string[] {
     // Ctrl-C on its own always gets through, so a paste whose end marker never comes cannot
     // lock the person out.
-    if (this.paste !== undefined && chunk === "\x03") {
+    if ((this.paste !== undefined || this.draining) && chunk === "\x03") {
+      this.draining = this.paste !== undefined;
       this.paste = undefined;
       this.carry = "";
       return ["ctrl-c"];
     }
+    if (this.draining) {
+      const end = chunk.indexOf(PASTE_END);
+      if (end < 0) return [];
+      this.draining = false;
+      return this.feed(chunk.slice(end + PASTE_END.length));
+    }
     const keys: string[] = [];
     let rest = this.carry + chunk;
+    // A carried "\x1b[" that the next chunk does not continue into a marker was a key of its
+    // own; decoding the two together would swallow the next key.
+    if (this.carry && this.paste === undefined && !continues(rest, PASTE_START)) {
+      keys.push(...typed(this.carry));
+      rest = chunk;
+    }
     this.carry = "";
     let pasted = false;
     while (rest) {
@@ -104,6 +119,9 @@ export class KeyDecoder {
     return keys;
   }
 }
+
+const continues = (text: string, marker: string) =>
+  text.startsWith(marker) || marker.startsWith(text);
 
 /** How many characters at the end of text begin marker (at least min, else 0). */
 function partialMarker(text: string, marker: string, min: number): number {

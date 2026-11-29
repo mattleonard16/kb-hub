@@ -441,11 +441,24 @@ describe("decodeKeys", () => {
     expect(decodeKeys("\x1b[200~foo\x1b[201~a")).toEqual(["paste:foo", "paste:a"]);
   });
 
-  test("ctrl-c on its own ends a paste whose end marker never came", () => {
+  test("ctrl-c on its own ends a stuck paste, and the rest of that paste is dropped, not keys", () => {
     const decoder = new KeyDecoder();
     expect(decoder.feed("\x1b[200~stuck")).toEqual([]);
     expect(decoder.feed("\x03")).toEqual(["ctrl-c"]);
+    expect(decoder.feed("a")).toEqual([]);
+    expect(decoder.feed("\x1b[201~")).toEqual([]);
     expect(decoder.feed("j")).toEqual(["j"]);
+    const neverEnds = new KeyDecoder();
+    neverEnds.feed("\x1b[200~stuck");
+    neverEnds.feed("\x03");
+    expect(neverEnds.feed("\x03")).toEqual(["ctrl-c"]);
+    expect(neverEnds.feed("j")).toEqual(["j"]);
+  });
+
+  test("a carried ESC [ that no marker follows does not swallow the next key", () => {
+    const decoder = new KeyDecoder();
+    expect(decoder.feed("\x1b[")).toEqual([]);
+    expect(decoder.feed("q")).toEqual(["q"]);
   });
 
   test("a bracketed paste is one key even when it spans chunks", () => {

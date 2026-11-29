@@ -7,6 +7,7 @@ import { ClaudeSession } from "../src/drivers/claude.ts";
 import type { AgentEvent, AgentEventListener, AgentSession } from "../src/drivers/types.ts";
 import type { Driver, SessionStart } from "../src/run/open.ts";
 import type { TuiIo } from "../src/tui/screen.ts";
+import { MAX_GATES } from "../src/turns/compile.ts";
 import { recordVerb } from "../src/verbs/store.ts";
 import { assistant, FakeClaude, initMessage, resultMessage, toolResult } from "./fake-claude.ts";
 import { CLAUDE_ENV, ctxFor, memLedger, sh, tempRepo } from "./helpers.ts";
@@ -515,16 +516,40 @@ describe("baton tui: review fixes", () => {
     await done;
   });
 
+  test("a gate past the cap cancels the turn and opens no card it could not answer", async () => {
+    const r = rig();
+    const stub = new StubSession((s) => {
+      live(s);
+      for (let i = 0; i <= MAX_GATES; i++) s.emit(gateEvent(`g${i}`, `cmd ${i}`));
+    });
+    const done = launch(r, opening(stub));
+    begin(r, "hi");
+    await r.until(() => stub.interrupts === 1, "the cancel");
+    await r.until(() => r.frame().includes(`more than ${MAX_GATES} open gates`), "the notice");
+    // MAX_GATES gate cards plus the live card: no card for the gate past the cap.
+    expect(r.frame()).toContain(` ${MAX_GATES + 1} waiting`);
+    r.end();
+    await done;
+  });
+
   test("SIGTERM interrupts and closes every session before Baton exits", async () => {
     const r = rig();
     const stub = new StubSession(live);
     const exits: number[] = [];
-    const done = runTui(ctxFor(r.repo), r.db, r.io, opening(stub), (code) => exits.push(code));
+    let opened = 0;
+    const open = () => {
+      opened++;
+      return stub;
+    };
+    const done = runTui(ctxFor(r.repo), r.db, r.io, open, (code) => exits.push(code));
     begin(r, "hi");
     await r.until(() => r.frame().includes("●"), "the live card");
     process.emit("SIGTERM");
+    begin(r, "started during shutdown");
     await r.until(() => exits.length === 1, "the exit");
+    await Bun.sleep(30);
     expect(exits).toEqual([143]);
+    expect(opened).toBe(1);
     expect(stub.interrupts).toBe(1);
     expect(stub.closes).toBe(1);
     r.end();

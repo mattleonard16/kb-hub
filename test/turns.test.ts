@@ -9,6 +9,7 @@ import {
   MAX_DELTAS,
   MAX_ERROR,
   MAX_FILES,
+  MAX_GATES,
   MAX_MESSAGE,
   since,
   type Turn,
@@ -100,6 +101,19 @@ describe("turn compiler: gates", () => {
     const none = apply(one, { type: "approval-resolved", id: "g1", reason: "gone" });
     expect(none.gates).toEqual([]);
     expect(none.status).toBe("running");
+  });
+
+  test("a gate requested before turn-started stays open", () => {
+    const open = fold([gate("g1"), started]);
+    expect(open.gates.map((g) => g.id)).toEqual(["g1"]);
+  });
+
+  test("past MAX_GATES a new gate is left out and every older gate stays", () => {
+    const gates = Array.from({ length: MAX_GATES + 1 }, (_, i) => gate(`g${i}`));
+    const s = fold([started, ...gates]);
+    expect(s.gates).toHaveLength(MAX_GATES);
+    expect(s.gates[0]?.id).toBe("g0");
+    expect(s.gates.some((g) => g.id === `g${MAX_GATES}`)).toBe(false);
   });
 
   test("a withdrawn request closes the gate", () => {

@@ -91,9 +91,11 @@ function clipInput(input: TurnInput): TurnInput {
   }
 }
 
-const perTurn = (): Omit<TurnSnapshot, "status"> => {
+// Open gates are not per turn: one requested before turn-started still waits for its answer.
+const perTurn = (): Omit<TurnSnapshot, "status" | "gates"> => {
   const {
     status: _status,
+    gates: _gates,
     vendor: _v,
     sessionId: _s,
     model: _m,
@@ -174,21 +176,20 @@ export function apply(snapshot: TurnSnapshot, input: TurnInput): TurnSnapshot {
       return applyCommand(snapshot, input);
     case "file-change":
       return applyFiles(snapshot, input.paths);
-    case "approval-requested":
-      return {
-        ...snapshot,
-        status: "waiting",
-        gates: [
-          ...snapshot.gates.filter((gate) => gate.id !== input.id),
-          {
-            id: input.id,
-            kind: input.kind,
-            summary: clip(input.summary, MAX_SUMMARY),
-            options: input.options,
-            ...(input.confirm === undefined ? {} : { confirm: input.confirm }),
-          },
-        ].slice(-MAX_GATES),
+    case "approval-requested": {
+      const others = snapshot.gates.filter((gate) => gate.id !== input.id);
+      // Past the cap the new gate is left out, never an old one: a card whose gate fell out of
+      // the snapshot could not be answered. The session cancels the turn instead.
+      if (others.length >= MAX_GATES) return { ...snapshot, status: "waiting" };
+      const gate: OpenGate = {
+        id: input.id,
+        kind: input.kind,
+        summary: clip(input.summary, MAX_SUMMARY),
+        options: input.options,
+        ...(input.confirm === undefined ? {} : { confirm: input.confirm }),
       };
+      return { ...snapshot, status: "waiting", gates: [...others, gate] };
+    }
     case "approval-resolved":
     case "gate-answered":
       return closeGate(snapshot, input.id);

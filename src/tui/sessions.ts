@@ -5,7 +5,14 @@ import type { Ctx } from "../lib/context.ts";
 import { answerable, answerLine } from "../run/gates.ts";
 import { type Driver, definedEnv, ledgerVendor, type SessionStart } from "../run/open.ts";
 import { handoffPrompt } from "../run/prompt.ts";
-import { compile, emptyTurn, type Turn, type TurnInput, view } from "../turns/compile.ts";
+import {
+  compile,
+  emptyTurn,
+  MAX_GATES,
+  type Turn,
+  type TurnInput,
+  view,
+} from "../turns/compile.ts";
 import { recordVerb } from "../verbs/store.ts";
 
 export type Opener = (driver: Driver, start: SessionStart) => AgentSession | string;
@@ -190,6 +197,13 @@ export class LiveSessions {
       case "approval-requested":
         if (!answerable(event)) {
           this.o.onNotice("this request type is not supported yet; the turn is cancelled");
+          live.session
+            .interrupt()
+            .catch((error) => this.o.onNotice(`could not cancel: ${message(error)}`));
+          return;
+        }
+        if (!view(live.turn).gates.some((gate) => gate.id === event.id)) {
+          this.o.onNotice(`more than ${MAX_GATES} open gates; the turn is cancelled`);
           live.session
             .interrupt()
             .catch((error) => this.o.onNotice(`could not cancel: ${message(error)}`));
