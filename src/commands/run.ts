@@ -10,6 +10,7 @@ import {
   openDriver,
   type SessionStart,
 } from "../run/open.ts";
+import { recordVerb } from "../verbs/store.ts";
 import { requireRoot } from "./root.ts";
 
 export type RunArgs = {
@@ -268,6 +269,8 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
           "baton-run",
           ctx.now(),
         );
+        recordVerb(db, root, "run", driver, ctx.now());
+        if (args.resume) recordVerb(db, root, "resume", `${driver} ${args.resume}`, ctx.now());
       } else if (event.type === "error") {
         failed ??= event.message;
         if (CHILD_EXITED.test(event.message)) break;

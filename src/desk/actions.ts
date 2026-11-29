@@ -6,6 +6,7 @@ import type { Ledger } from "../ledger/db.ts";
 import { type Ctx, invalid, isPerson, type Outcome, ok, UsageError } from "../lib/context.ts";
 import { sanitize } from "../lib/sanitize.ts";
 import { createPacket, isHandoffId, latestRepoRun } from "../packet/store.ts";
+import { recordVerb } from "../verbs/store.ts";
 
 /**
  * `baton accept <card>`: the person's verdict on a handoff. Refused inside an
@@ -43,6 +44,7 @@ export function accept(
     note: opts.note ?? null,
     now: ctx.now().toISOString(),
   });
+  recordVerb(db, root, accepted ? "accept" : "reject", "", ctx.now());
   return ok(
     { ok: true, kind: "handoff", target: card, accepted },
     `baton: ${accepted ? "accepted" : "rejected"} handoff ${card}`,

@@ -152,4 +152,14 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX cards_inbox ON cards (repo, state, updated);
   `,
+  `
+  CREATE TABLE verbs (
+    repo TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('test', 'run', 'resume', 'accept', 'reject', 'edit')),
+    arg TEXT NOT NULL DEFAULT '',
+    count INTEGER NOT NULL DEFAULT 0,
+    last_used TEXT NOT NULL,
+    PRIMARY KEY (repo, kind, arg)
+  );
+  `,
 ];

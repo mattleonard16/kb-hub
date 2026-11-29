@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { ensureRun, type Ledger } from "../ledger/db.ts";
-import { type Ctx, type Outcome, UsageError } from "../lib/context.ts";
+import { type Ctx, isPerson, type Outcome, UsageError } from "../lib/context.ts";
 import { dirtyFiles, git, headCommit } from "../lib/git.ts";
 import { DEFAULT_LIMIT_BYTES, sanitize, tailBytes } from "../lib/sanitize.ts";
+import { recordVerb } from "../verbs/store.ts";
 import { requireRoot } from "./root.ts";
 
 export type TestCounts = { passed: number; failed: number };
@@ -119,6 +120,7 @@ export async function runTest(
       now: ctx.now().toISOString(),
     });
   if (!row) throw new Error("could not record the test result");
+  if (isPerson(ctx)) recordVerb(db, root, "test", row.cmd, ctx.now());
   const verdict = exitCode === 0 ? "passed" : "failed";
   const summary = `baton: test ${row.id} ${verdict} (${counts.passed} passed, ${counts.failed} failed) at ${commit?.slice(0, 7) ?? "no commit"}${dirty ? " +dirty" : ""}`;
   return {
