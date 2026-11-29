@@ -9,13 +9,14 @@ import type { AgentEvent } from "../src/drivers/types.ts";
 import type { Ledger } from "../src/ledger/db.ts";
 import {
   initialState,
+  ordered,
   reduce,
   type UiState,
   withCards,
   withTurn,
   withVerbs,
 } from "../src/tui/app.ts";
-import { render } from "../src/tui/render.ts";
+import { render, SGR_CODES } from "../src/tui/render.ts";
 import { decodeKeys, KeyDecoder, type TuiIo } from "../src/tui/screen.ts";
 import { width } from "../src/tui/text.ts";
 import type { Verb } from "../src/verbs/store.ts";
@@ -24,8 +25,16 @@ import { longTurn, recordClaudeTurn, recordCodexTurn } from "./turn-fixtures.ts"
 
 type GateEvent = Extract<AgentEvent, { type: "approval-requested" }>;
 
-const SGR = ["\x1b[7m", "\x1b[1m", "\x1b[2m", "\x1b[0m"];
-const strip = (line: string) => SGR.reduce((text, code) => text.replaceAll(code, ""), line);
+const ESC = "\x1b";
+const strip = (line: string) =>
+  SGR_CODES.reduce((text, code) => text.replaceAll(`${ESC}[${code}m`, ""), line);
+const screen = (state: UiState, cols = 100, rows = 30) =>
+  render(state, { cols, rows }).map(strip).join("\n");
+/** The main pane only: the sidebar also shows every card's title. */
+const mainPane = (state: UiState, cols = 100, rows = 30) =>
+  render(state, { cols, rows })
+    .map((line) => strip(line).slice(Math.min(48, Math.max(28, Math.floor(cols * 0.34)))))
+    .join("\n");
 const EVIL = `\x1b[2J\x07\r${String.fromCodePoint(0x202e)}end`;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the test looks for exactly these
 const HIDDEN = /[\x00-\x1f\x7f-\x9f\u{202e}]/u;
@@ -87,24 +96,68 @@ describe("render", () => {
     store.openGate("s-gate", GATE, null);
     let state = initialState("repo", store.inbox());
     state = withEvents(state, "s-long", longTurn(5000));
+    const variants: Partial<UiState>[] = [
+      {},
+      { mode: "prompt", input: "日本語😀".repeat(80) },
+      { armedVerb: { key: "1", argv: ["sh", "-c", "日本語😀".repeat(40)] } },
+      { notice: "baton: ".concat("日本語😀".repeat(40)) },
+    ];
     for (const [cols, rows] of [
-      [40, 8],
+      [60, 12],
       [80, 24],
+      [120, 40],
       [200, 60],
       [30, 5],
     ] as const) {
-      for (let selected = 0; selected < state.cards.length; selected++) {
-        const lines = render({ ...state, selected }, { cols, rows });
-        expect(lines).toHaveLength(rows);
-        for (const line of lines) expect(width(strip(line))).toBe(cols);
+      for (const variant of variants) {
+        for (let selected = 0; selected < state.cards.length; selected++) {
+          const lines = render({ ...state, ...variant, selected }, { cols, rows });
+          expect(lines).toHaveLength(rows);
+          for (const line of lines) {
+            expect(width(strip(line))).toBe(cols);
+            expect(strip(line)).not.toContain(ESC);
+          }
+        }
       }
     }
   });
 
+  test("emits only the allowlisted SGR codes", () => {
+    const store = newStore();
+    putTurn(store, "s1", "one");
+    store.openGate("s2", GATE, null);
+    store.openLive("s3", "live");
+    let state = initialState("repo", store.inbox());
+    state = withEvents(state, "s2", [GATE]);
+    const used = new Set<number>();
+    for (let selected = 0; selected < state.cards.length; selected++) {
+      for (const line of render(
+        { ...state, selected, notice: "baton: x" },
+        { cols: 100, rows: 30 },
+      )) {
+        for (const match of line.matchAll(new RegExp(`${ESC}\\[(\\d+)m`, "g"))) {
+          used.add(Number(match[1]));
+        }
+      }
+    }
+    expect(used.size).toBeGreaterThan(4);
+    for (const code of used) expect(SGR_CODES as readonly number[]).toContain(code);
+  });
+
   test("says the terminal is too small and nothing else", () => {
-    const lines = render(initialState("repo", []), { cols: 30, rows: 5 });
-    expect(strip(lines[0] ?? "").trim()).toBe("terminal too small");
-    expect(lines.slice(1).every((line) => line.trim() === "")).toBe(true);
+    for (const size of [
+      { cols: 30, rows: 5 },
+      { cols: 59, rows: 24 },
+      { cols: 80, rows: 11 },
+    ]) {
+      const lines = render(initialState("repo", []), size);
+      expect(lines).toHaveLength(size.rows);
+      expect(strip(lines[0] ?? "").trim()).toBe("terminal too small");
+      expect(lines.slice(1).every((line) => line.trim() === "")).toBe(true);
+    }
+    expect(strip(render(initialState("repo", []), { cols: 60, rows: 12 })[0] ?? "")).not.toContain(
+      "too small",
+    );
   });
 
   test("never emits agent text raw", () => {
@@ -140,14 +193,16 @@ describe("render", () => {
     state = withEvents(state, "codex", await recordCodexTurn());
     const pane = (key: string) => {
       const selected = state.cards.findIndex((c) => c.sessionKey === key);
-      return render({ ...state, selected }, { cols: 100, rows: 24 }).join("\n");
+      return render({ ...state, selected }, { cols: 100, rows: 24 })
+        .map(strip)
+        .join("\n");
     };
     const claude = pane("claude");
-    for (const expected of ["ls -la", "✓ exit 0", "done", "tokens 20", "fake-claude"]) {
+    for (const expected of ["ls -la", "✓ 0", "done", "tokens 20", "fake-claude"]) {
       expect(claude).toContain(expected);
     }
     const codex = pane("codex");
-    for (const expected of ["ls -la", "✓ exit 0", "~ a.txt", "working", "tokens 15"]) {
+    for (const expected of ["ls -la", "✓ 0", "~ a.txt", "working", "tokens 15"]) {
       expect(codex).toContain(expected);
     }
   });
@@ -162,9 +217,12 @@ describe("render", () => {
     state = withEvents(withEvents(state, "claude", claude), "codex", codex);
     const pane = (key: string) => {
       const selected = state.cards.findIndex((c) => c.sessionKey === key);
-      return render({ ...state, selected }, { cols: 100, rows: 24 }).join("\n");
+      return render({ ...state, selected }, { cols: 100, rows: 24 })
+        .map(strip)
+        .join("\n");
     };
-    expect(pane("claude")).toContain("▲ GATE command: ls -la");
+    expect(pane("claude")).toContain("GATE · command");
+    expect(pane("claude")).toContain("ls -la");
     expect(pane("claude")).toContain("[a] approve");
     expect(pane("claude")).not.toContain("[s]");
     expect(pane("codex")).toContain("[s] approve for session");
@@ -568,7 +626,7 @@ describe("grown panel", () => {
       verb("run", "claude", 1),
     );
     const text = render(state, { cols: 80, rows: 24 }).map(strip);
-    expect(text.some((l) => l.includes("your shortcuts"))).toBe(true);
+    expect(text.some((l) => l.includes("Shortcuts"))).toBe(true);
     expect(text.some((l) => l.includes("1 test: echo") && l.includes("×3"))).toBe(true);
     expect(text.some((l) => l.includes("2 new claude session"))).toBe(true);
     expect(text.some((l) => l.includes("old string"))).toBe(false);
@@ -579,14 +637,207 @@ describe("grown panel", () => {
     const state = withPanel(verb("test", argv("echo", "\x1b[2J日本語".repeat(10)), 12345));
     for (const [cols, rows] of [
       [80, 24],
-      [40, 8],
+      [60, 12],
     ] as const) {
       const lines = render(state, { cols, rows });
       expect(lines).toHaveLength(rows);
       for (const line of lines) expect(width(strip(line))).toBe(cols);
     }
-    expect(render(state, { cols: 40, rows: 8 }).map(strip).join("")).not.toContain("shortcuts");
-    expect(render(state, { cols: 80, rows: 13 }).map(strip).join("")).not.toContain("shortcuts");
+    expect(screen(state, 60, 12)).not.toContain("Shortcuts");
+    expect(screen(state, 80, 17)).not.toContain("Shortcuts");
+    expect(screen(state, 80, 18)).toContain("Shortcuts");
+  });
+});
+
+describe("layout", () => {
+  const gateWith = (id: string, summary: string, options: string[]): GateEvent => ({
+    ...GATE,
+    id,
+    summary,
+    options,
+  });
+
+  test("ordered() puts cards in section order and keeps the order inside a section", () => {
+    const store = newStore();
+    const a = putTurn(store, "a", "a");
+    const b = putTurn(store, "b", "b");
+    const fresh = putTurn(store, "c", "c");
+    const handoff = { ...putTurn(store, "h", "h"), kind: "handoff" as const, key: "handoff:h-1" };
+    const live = store.openLive("l", "live");
+    const gate = store.openGate("g", GATE, null);
+    const input = [a, handoff, live, b, fresh, gate];
+    const keys = (cards: typeof input) => cards.map((c) => c.key);
+    expect(keys(ordered(input, [fresh.key]))).toEqual(keys([gate, live, fresh, a, handoff, b]));
+    expect(keys(ordered(input, new Set([fresh.key, a.key])))).toEqual(
+      keys([gate, live, a, fresh, handoff, b]),
+    );
+  });
+
+  test("a turn card that appears during the run is done until the person moves off it, then it is inbox", () => {
+    const store = newStore();
+    const old = putTurn(store, "s1", "old turn");
+    let state = initialState("repo", store.inbox());
+    expect(state.unseen).toEqual([]);
+    const fresh = putTurn(store, "s2", "fresh turn");
+    state = withCards(state, store.inbox());
+    expect(state.unseen).toEqual([fresh.key]);
+    expect(state.cards.map((c) => c.key)).toEqual([fresh.key, old.key]);
+    expect(state.cards[state.selected]?.key).toBe(old.key);
+    expect(screen(state)).toContain("Done");
+    state = reduce(state, "k").state;
+    expect(state.cards[state.selected]?.key).toBe(fresh.key);
+    expect(state.unseen).toEqual([fresh.key]);
+    state = reduce(state, "j").state;
+    expect(state.unseen).toEqual([]);
+    expect(state.cards[state.selected]?.key).toBe(old.key);
+    expect(screen(state)).not.toContain("Done");
+  });
+
+  test("j reaches every card even when unseen cards move to the inbox as the person leaves them", () => {
+    const store = newStore();
+    putTurn(store, "s0", "old");
+    let state = initialState("repo", store.inbox());
+    for (const id of ["s1", "s2", "s3"]) putTurn(store, id, id);
+    state = withCards(state, store.inbox());
+    for (let i = 0; i < 5; i++) state = reduce(state, "k").state;
+    const visited = new Set<string>();
+    for (let i = 0; i < 6; i++) {
+      visited.add(state.cards[state.selected]?.key ?? "");
+      state = reduce(state, "j").state;
+    }
+    expect(visited.size).toBe(4);
+  });
+
+  test("a live card is not unseen, and its finished turn is", () => {
+    const store = newStore();
+    let state = initialState("repo", []);
+    store.openLive("s1", "live");
+    state = withCards(state, store.inbox());
+    expect(state.unseen).toEqual([]);
+    store.closeLive("s1");
+    const done = putTurn(store, "s1", "finished");
+    state = withCards(state, store.inbox());
+    expect(state.unseen).toEqual([done.key]);
+  });
+
+  test("the top bar counts what needs you, what works and what is done, and omits zeros", () => {
+    const store = newStore();
+    putTurn(store, "s0", "old");
+    store.openGate("g", GATE, null);
+    store.openLive("l", "live");
+    let state = initialState("repo", store.inbox());
+    putTurn(store, "s1", "fresh");
+    state = withCards(state, store.inbox());
+    const top = screen(state).split("\n")[0] ?? "";
+    expect(top).toContain("▲ 1 needs you");
+    expect(top).toContain("● 1 working");
+    expect(top).toContain("✓ 1 done");
+    expect(top).toContain("baton");
+    expect(top).toContain("codex");
+    const empty = screen(initialState("repo", [])).split("\n")[0] ?? "";
+    expect(empty).not.toContain("needs you");
+    expect(empty).not.toContain("working");
+  });
+
+  test("the gate box shows only the selected card's gate and that gate's menu", () => {
+    const store = newStore();
+    const one = gateWith("g1", "rm one", ["accept", "decline"]);
+    const two = gateWith("g2", "rm two", ["accept", "acceptForSession", "decline"]);
+    store.openGate("s1", one, null);
+    store.openGate("s1", two, null);
+    const state = withEvents(initialState("repo", store.inbox()), "s1", [one, two]);
+    const at = (ref: string) => state.cards.findIndex((c) => c.ref === ref);
+    const first = mainPane({ ...state, selected: at("g1") });
+    expect(first).toContain("GATE · command");
+    expect(first).toContain("rm one");
+    expect(first).not.toContain("rm two");
+    expect(first).toContain("[a] approve");
+    expect(first).not.toContain("[s]");
+    const second = mainPane({ ...state, selected: at("g2") });
+    expect(second).toContain("rm two");
+    expect(second).not.toContain("rm one");
+    expect(second).toContain("[s] approve for session");
+  });
+
+  test("a non-gate card of a session with open gates says to select the gate card", () => {
+    const store = newStore();
+    store.openLive("s1", "live");
+    store.openGate("s1", GATE, null);
+    const state = withEvents(initialState("repo", store.inbox()), "s1", [
+      { type: "session-started", vendor: "claude", sessionId: "s1xxxxxx" },
+      GATE,
+    ]);
+    const live = state.cards.findIndex((c) => c.key.startsWith("live:"));
+    expect(mainPane({ ...state, selected: live })).toContain("1 gate waits");
+  });
+
+  test("the prompt box shows escaped text, the cursor and the tail of long input", () => {
+    const base = { ...initialState("repo", []), mode: "prompt" as const };
+    const escaped = screen({ ...base, input: `x${EVIL}` });
+    expect(escaped).toContain("new codex session");
+    expect(escaped).toContain("› x\\x1b[2J");
+    expect(escaped).toContain("█");
+    expect(escaped.replaceAll("\n", "")).not.toMatch(HIDDEN);
+    expect(screen({ ...base, input: `${"a".repeat(300)}END` })).toContain("END█");
+    expect(screen({ ...base, handoff: "h-3" })).toContain("continue handoff h-3");
+    expect(screen({ ...base, resume: "sess-12345678" })).toContain("resume sess-123");
+  });
+
+  test("with no card the main pane welcomes the person and names the next keys", () => {
+    const empty = initialState("repo", []);
+    const text = screen(empty);
+    expect(text).toContain("Nothing waits for you.");
+    expect(text).toContain("start a codex session");
+    expect(text).toContain("switch to claude");
+    expect(text).not.toContain("run a shortcut");
+    const claude = screen({ ...empty, driver: "claude" });
+    expect(claude).toContain("start a claude session");
+    expect(claude).toContain("switch to codex");
+    const verb: Verb = { kind: "test", arg: JSON.stringify(["a"]), count: 1, lastUsed: "" };
+    expect(screen(withVerbs(empty, [verb]))).toContain("run a shortcut");
+  });
+
+  test("the footer leads with the most useful key for the selection", () => {
+    const footer = (state: UiState) => screen(state).split("\n").at(-1)?.trim() ?? "";
+    expect(footer(initialState("repo", []))).toStartWith("n new session");
+    const store = newStore();
+    const card = { ...putTurn(store, "s", "t"), kind: "handoff" as const, ref: "h-3" };
+    expect(footer({ ...initialState("repo", []), cards: [card] })).toStartWith("enter continue");
+    store.openGate("g", GATE, null);
+    const gated = withEvents(initialState("repo", store.inbox()), "g", [GATE]);
+    const open = { ...gated, moved: false };
+    expect(footer(open)).toStartWith("[a] approve");
+    expect(footer({ ...open, moved: true })).toStartWith("enter choose this gate");
+    expect(footer(open)).toContain("? help");
+  });
+
+  test("? shows the key list, any other key closes it and acts on nothing", () => {
+    const store = newStore();
+    store.openGate("g", GATE, null);
+    const gated = {
+      ...withEvents(initialState("repo", store.inbox()), "g", [GATE]),
+      moved: false,
+    };
+    const shown = reduce(gated, "?");
+    expect(shown.effects).toEqual([]);
+    expect(shown.state.helpBox).toBe(true);
+    expect(screen(shown.state)).toContain("Any key closes this help");
+    const closed = reduce(shown.state, "a");
+    expect(closed.effects).toEqual([]);
+    expect(closed.state.helpBox).toBe(false);
+    expect(reduce(shown.state, "q").effects).toEqual([]);
+    expect(reduce(shown.state, "?").state.helpBox).toBe(false);
+    expect(reduce(gated, "a").effects).toHaveLength(1);
+  });
+
+  test("? is plain text in prompt mode and disarms an armed shortcut", () => {
+    const typed = reduce(reduce(initialState("repo", []), "n").state, "?").state;
+    expect(typed).toMatchObject({ mode: "prompt", input: "?", helpBox: false });
+    const verb: Verb = { kind: "test", arg: JSON.stringify(["a"]), count: 1, lastUsed: "" };
+    const armed = reduce(withVerbs(initialState("repo", []), [verb]), "1").state;
+    const helped = reduce(armed, "?");
+    expect(helped.state.armedVerb).toBeUndefined();
+    expect(reduce(helped.state, "1").effects).toEqual([]);
   });
 });
 

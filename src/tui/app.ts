@@ -14,8 +14,11 @@ import { PASTE } from "./screen.ts";
 
 export type UiState = {
   repo: string;
+  /** In visual order: see ordered(). */
   cards: Card[];
   selected: number;
+  /** Keys of turn cards that appeared during this run and have not been selected yet. */
+  unseen: string[];
   /** Keyed by sessionKey; a card with a sessionKey shows its session's turn. */
   turns: Record<string, Turn>;
   mode: "inbox" | "prompt";
@@ -43,9 +46,28 @@ export type UiState = {
   /** A shortcut's test is running; a second one does not start. */
   testing?: boolean;
   notice?: string;
+  /** The key list shows in the main pane. Any key closes it and does nothing else. */
+  helpBox: boolean;
 };
 
 export const MAX_PANEL = 9;
+const MAX_UNSEEN = 200;
+
+export type Section = "needs" | "working" | "done" | "inbox";
+export const SECTIONS: readonly Section[] = ["needs", "working", "done", "inbox"];
+
+export function sectionOf(card: Card, unseen: ReadonlySet<string>): Section {
+  if (card.kind === "gate") return "needs";
+  if (card.key.startsWith("live:")) return "working";
+  if (card.kind === "turn" && unseen.has(card.key)) return "done";
+  return "inbox";
+}
+
+/** Stable partition into the sidebar's sections, so j/k follow the screen from top to bottom. */
+export function ordered(cards: Card[], unseen: ReadonlySet<string> | string[]): Card[] {
+  const seen = Array.isArray(unseen) ? new Set(unseen) : unseen;
+  return SECTIONS.flatMap((section) => cards.filter((card) => sectionOf(card, seen) === section));
+}
 
 export type PanelEntry = { n: number; action: VerbAction; count: number };
 
@@ -76,13 +98,15 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 export function initialState(repo: string, cards: Card[]): UiState {
   return {
     repo,
-    cards,
+    cards: ordered(cards, []),
     selected: 0,
+    unseen: [],
     turns: {},
     mode: "inbox",
     input: "",
     driver: "codex",
     verbs: [],
+    helpBox: false,
   };
 }
 
@@ -90,12 +114,41 @@ export function withVerbs(state: UiState, verbs: Verb[]): UiState {
   return { ...state, verbs };
 }
 
-export function withCards(state: UiState, cards: Card[]): UiState {
+export function withCards(state: UiState, incoming: Card[]): UiState {
+  const known = new Set(state.cards.map((card) => card.key));
+  const present = new Set(incoming.map((card) => card.key));
+  const fresh = incoming
+    .filter(
+      (card) =>
+        card.kind === "turn" &&
+        card.sessionKey !== undefined &&
+        !card.key.startsWith("live:") &&
+        !known.has(card.key),
+    )
+    .map((card) => card.key);
+  const unseen = [...state.unseen.filter((key) => present.has(key)), ...fresh].slice(-MAX_UNSEEN);
+  const cards = ordered(incoming, unseen);
   const key = state.cards[state.selected]?.key;
   const kept = key === undefined ? -1 : cards.findIndex((card) => card.key === key);
-  if (kept >= 0) return { ...state, cards, selected: kept };
+  if (kept >= 0) return { ...state, cards, unseen, selected: kept };
   const selected = Math.max(0, Math.min(state.selected, cards.length - 1));
-  return { ...state, cards, selected, moved: cards[selected]?.kind === "gate" };
+  return { ...state, cards, unseen, selected, moved: cards[selected]?.kind === "gate" };
+}
+
+/**
+ * Moves the selection. The card the person leaves stops counting as unseen and drops to the
+ * inbox; doing it on arrival instead would make the card jump away under the cursor and let j
+ * skip the unseen card below it.
+ */
+function moveTo(state: UiState, target: number): UiState {
+  const from = state.cards[state.selected]?.key;
+  const to = state.cards[target]?.key;
+  const unseen = state.unseen.filter((key) => key !== from);
+  if (to === undefined || unseen.length === state.unseen.length) {
+    return { ...state, selected: target };
+  }
+  const cards = ordered(state.cards, unseen);
+  return { ...state, unseen, cards, selected: cards.findIndex((card) => card.key === to) };
 }
 
 /** Keeps the turns of the MAX_TURNS most recently updated sessions. */
@@ -224,6 +277,10 @@ function gateKey(state: UiState, key: string): Step {
 
 export function reduce(state: UiState, key: string): Step {
   if (state.mode === "prompt") return promptKey(state, key);
+  if (key === "?" || state.helpBox) {
+    const { notice: _n, armed: _a, armedVerb: _v, ...rest } = state;
+    return { state: { ...rest, helpBox: key === "?" && !state.helpBox }, effects: [] };
+  }
   if (GATE_KEYS.has(key)) {
     const { armedVerb: _armedVerb, ...rest } = state;
     return gateKey(rest, key);
@@ -239,12 +296,12 @@ export function reduce(state: UiState, key: string): Step {
     case "j":
     case "down":
       return {
-        state: { ...chosen, selected: Math.min(state.selected + 1, Math.max(0, last)) },
+        state: moveTo(chosen, Math.min(state.selected + 1, Math.max(0, last))),
         effects: [],
       };
     case "k":
     case "up":
-      return { state: { ...chosen, selected: Math.max(state.selected - 1, 0) }, effects: [] };
+      return { state: moveTo(chosen, Math.max(state.selected - 1, 0)), effects: [] };
     case "n":
       return { state: { ...base, mode: "prompt", input: "" }, effects: [] };
     case "tab":

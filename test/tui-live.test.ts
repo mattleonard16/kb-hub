@@ -6,14 +6,15 @@ import { runTui } from "../src/commands/tui.ts";
 import { ClaudeSession } from "../src/drivers/claude.ts";
 import type { AgentEvent, AgentEventListener, AgentSession } from "../src/drivers/types.ts";
 import type { Driver, SessionStart } from "../src/run/open.ts";
+import { SGR_CODES } from "../src/tui/render.ts";
 import type { TuiIo } from "../src/tui/screen.ts";
 import { MAX_GATES } from "../src/turns/compile.ts";
 import { recordVerb } from "../src/verbs/store.ts";
 import { assistant, FakeClaude, initMessage, resultMessage, toolResult } from "./fake-claude.ts";
 import { CLAUDE_ENV, ctxFor, memLedger, sh, tempRepo } from "./helpers.ts";
 
-const SGR = ["\x1b[7m", "\x1b[1m", "\x1b[2m", "\x1b[0m"];
-const strip = (line: string) => SGR.reduce((text, code) => text.replaceAll(code, ""), line);
+const strip = (line: string) =>
+  SGR_CODES.reduce((text, code) => text.replaceAll(`\x1b[${code}m`, ""), line);
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -198,7 +199,7 @@ describe("baton tui grown panel", () => {
     await runTest(ctx, r.db, ["sh", "-c", "read x; echo got"], true, "ignore");
     const rows = () => (r.db.query("SELECT id FROM test_results").all() as unknown[]).length;
     const done = launch(r, () => "no agent here");
-    await r.until(() => r.frame().includes("test: sh -c read x; echo got"), "the panel");
+    await r.until(() => r.frame().includes("test: sh -c read x"), "the panel");
     r.press("1");
     await r.until(() => r.frame().includes('run "test: sh'), "the arm notice");
     expect(rows()).toBe(1);
@@ -217,7 +218,7 @@ describe("baton tui starts sessions", () => {
     const done = launch(r, open);
     r.press("n");
     r.type("fix the bug");
-    await r.until(() => r.frame().includes("codex › fix the bug"), "the typed prompt");
+    await r.until(() => r.frame().includes("› fix the bug"), "the typed prompt");
     expect(opened).toEqual([]);
     r.press("tab", "enter");
     await atGate(r);
@@ -364,7 +365,7 @@ describe("baton tui starts sessions", () => {
       r
         .frame()
         .split("\n")
-        .some((l) => l.split("│")[0]?.includes("▲")),
+        .some((l) => l.split("│")[1]?.includes("▲")),
     ).toBe(false);
     r.press("q");
     await done;
@@ -472,7 +473,7 @@ describe("baton tui: review fixes", () => {
   const rightPane = (frame: string) =>
     frame
       .split("\n")
-      .map((line) => line.split("│")[1] ?? "")
+      .map((line) => line.slice(34))
       .join("\n");
 
   test("x on a running turn card says so and keeps the TUI and the session", async () => {
@@ -527,7 +528,8 @@ describe("baton tui: review fixes", () => {
     await r.until(() => stub.interrupts === 1, "the cancel");
     await r.until(() => r.frame().includes(`more than ${MAX_GATES} open gates`), "the notice");
     // MAX_GATES gate cards plus the live card: no card for the gate past the cap.
-    expect(r.frame()).toContain(` ${MAX_GATES + 1} waiting`);
+    expect(r.frame()).toContain(`▲ ${MAX_GATES} needs you`);
+    expect(r.frame()).toContain("● 1 working");
     r.end();
     await done;
   });

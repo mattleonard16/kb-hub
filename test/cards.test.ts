@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CardStore } from "../src/cards/store.ts";
+import { CardStore, TURN_TTL_MS } from "../src/cards/store.ts";
 import { handoffCreate } from "../src/commands/handoff.ts";
 import { runTest } from "../src/commands/test.ts";
 import { accept } from "../src/desk/actions.ts";
@@ -209,6 +209,27 @@ describe("refresh", () => {
     await runTest(agent, db, suite, true);
     store.refresh(person);
     expect(store.inbox()).toEqual([]);
+  });
+});
+
+describe("expiry", () => {
+  test("refresh marks turn cards untouched for 3 days done, keeps the row, and a new turn reopens it", () => {
+    let t = Date.parse("2026-11-20T12:00:00Z");
+    const store = new CardStore(memLedger(), "/repo", () => new Date(t));
+    store.putTurn(turn({ sessionKey: "old", sessionId: "old", turnId: "t1" }));
+    t += TURN_TTL_MS - 1000;
+    store.putTurn(turn({ sessionKey: "new", sessionId: "new", turnId: "t1" }));
+    t += 2000;
+    store.refresh(ctxFor(tempRepo()));
+    expect(store.inbox().map((c) => c.ref)).toEqual(["new:t1"]);
+    expect(store.get("turn:old:t1")?.state).toBe("done");
+    store.putTurn(turn({ sessionKey: "old", sessionId: "old", turnId: "t1" }));
+    expect(
+      store
+        .inbox()
+        .map((c) => c.ref)
+        .sort(),
+    ).toEqual(["new:t1", "old:t1"]);
   });
 });
 

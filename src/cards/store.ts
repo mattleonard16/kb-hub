@@ -44,6 +44,7 @@ const MAX_MEMORY = 1000;
 const MAX_STATUS = 32;
 const MAX_TITLE = 200;
 const MAX_DETAIL = 4000;
+export const TURN_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 
 const PathsSchema = z.array(z.string());
 const CountsSchema = z.record(z.string(), z.number());
@@ -202,7 +203,7 @@ export class CardStore {
   }
 
   refresh(ctx: Ctx): void {
-    const changed = this.refreshHandoffs(ctx) + this.refreshTests();
+    const changed = this.refreshHandoffs(ctx) + this.refreshTests() + this.expireTurns();
     if (changed > 0) this.emit();
   }
 
@@ -223,6 +224,16 @@ export class CardStore {
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Rows stay for the ledger; only the inbox stops listing a turn nobody touched for days. */
+  private expireTurns(): number {
+    const cutoff = new Date(this.now().getTime() - TURN_TTL_MS).toISOString();
+    return this.db
+      .query(
+        "UPDATE cards SET state = 'done' WHERE repo = $repo AND kind = 'turn' AND state = 'open' AND updated < $cutoff",
+      )
+      .run({ repo: this.repo, cutoff }).changes;
   }
 
   private refreshHandoffs(ctx: Ctx): number {

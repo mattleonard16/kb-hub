@@ -4,23 +4,13 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export const width = (text: string): number => Bun.stringWidth(text);
 
-function cut(text: string, cols: number): string {
+export function cut(text: string, cols: number): string {
   let out = "";
   for (const { segment } of graphemes.segment(text)) {
     if (width(out + segment) > cols) break;
     out += segment;
   }
   return out;
-}
-
-/** Agent text is escaped here, so a pane never holds a raw control or format character. */
-export function fit(text: string, cols: number): string {
-  if (cols <= 0) return "";
-  const shown = visible(text);
-  const w = width(shown);
-  if (w <= cols) return shown + " ".repeat(cols - w);
-  const head = `${cut(shown, cols - 1)}…`;
-  return head + " ".repeat(Math.max(0, cols - width(head)));
 }
 
 function wrapLine(line: string, cols: number): string[] {
