@@ -9,6 +9,7 @@ import {
   type TurnInput,
   view,
 } from "../turns/compile.ts";
+import { type Verb, type VerbAction, verbAction } from "../verbs/store.ts";
 import { PASTE } from "./screen.ts";
 
 export type UiState = {
@@ -30,15 +31,41 @@ export type UiState = {
    * repeated key meant for the last gate cannot answer the next one unseen.
    */
   moved?: boolean;
+  /** The person's most used actions in this repo, most used first. */
+  verbs: Verb[];
+  /**
+   * A test shortcut that waits for a second press of its digit. argv is the exact command the
+   * person was shown: if the shortcuts reorder before the second press, it runs nothing.
+   */
+  armedVerb?: { key: string; argv: string[] };
+  /** Set in prompt mode when Enter resumes this session. */
+  resume?: string;
+  /** A shortcut's test is running; a second one does not start. */
+  testing?: boolean;
   notice?: string;
 };
+
+export const MAX_PANEL = 9;
+
+export type PanelEntry = { n: number; action: VerbAction; count: number };
+
+/** The runnable verbs, in usage order; the entry's position is the digit that runs it. */
+export function panel(state: UiState): PanelEntry[] {
+  const entries: Omit<PanelEntry, "n">[] = [];
+  for (const verb of state.verbs) {
+    const action = verbAction(verb);
+    if (action) entries.push({ action, count: verb.count });
+  }
+  return entries.slice(0, MAX_PANEL).map((entry, i) => ({ n: i + 1, ...entry }));
+}
 
 export type Effect =
   | { type: "quit" }
   | { type: "refresh" }
   | { type: "done"; key: string }
-  | { type: "start"; driver: Driver; prompt: string }
+  | { type: "start"; driver: Driver; prompt: string; resume?: string }
   | { type: "start"; driver: Driver; handoff: string }
+  | { type: "test"; argv: string[] }
   | { type: "answer"; sessionKey: string; gateId: string; decision: string };
 
 export const MAX_INPUT = 4000;
@@ -47,7 +74,20 @@ const GATE_KEYS = new Set(["a", "s", "d", "c"]);
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export function initialState(repo: string, cards: Card[]): UiState {
-  return { repo, cards, selected: 0, turns: {}, mode: "inbox", input: "", driver: "codex" };
+  return {
+    repo,
+    cards,
+    selected: 0,
+    turns: {},
+    mode: "inbox",
+    input: "",
+    driver: "codex",
+    verbs: [],
+  };
+}
+
+export function withVerbs(state: UiState, verbs: Verb[]): UiState {
+  return { ...state, verbs };
 }
 
 export function withCards(state: UiState, cards: Card[]): UiState {
@@ -74,6 +114,42 @@ export function liveGate(state: UiState, card: Card | undefined): OpenGate | und
   return gate?.id === card.ref ? gate : undefined;
 }
 
+const DIGIT = /^[1-9]$/;
+
+const sameArgv = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((arg, i) => arg === b[i]);
+
+function shortcut(state: UiState, key: string): Step {
+  const { notice: _cleared, armed: _armed, armedVerb, ...base } = state;
+  const note = (notice: string): Step => ({ state: { ...base, notice }, effects: [] });
+  const entry = panel(state)[Number(key) - 1];
+  if (armedVerb && armedVerb.key !== key) return note("not run: press the same digit twice to run");
+  if (armedVerb) {
+    const same = entry?.action.type === "test" && sameArgv(entry.action.argv, armedVerb.argv);
+    if (!same) return note("not run: the shortcuts changed, so press the digit again");
+    if (state.testing) return note("a test is already running");
+    return { state: base, effects: [{ type: "test", argv: armedVerb.argv }] };
+  }
+  if (!entry) return note(`no shortcut ${key}`);
+  const { action } = entry;
+  if (action.type === "test") {
+    if (state.testing) return note("a test is already running");
+    return {
+      state: {
+        ...base,
+        armedVerb: { key, argv: action.argv },
+        notice: `run "${action.label}"? press ${key} again`,
+      },
+      effects: [],
+    };
+  }
+  const resume = action.type === "resume" ? { resume: action.sessionId } : {};
+  return {
+    state: { ...base, mode: "prompt", input: "", driver: action.driver, ...resume },
+    effects: [],
+  };
+}
+
 const otherDriver = (driver: Driver): Driver => (driver === "codex" ? "claude" : "codex");
 
 type Step = { state: UiState; effects: Effect[] };
@@ -82,7 +158,7 @@ function promptKey(state: UiState, key: string): Step {
   const { notice: _cleared, ...base } = state;
   const stay = (next: Partial<UiState>): Step => ({ state: { ...base, ...next }, effects: [] });
   if (key === "escape" || key === "ctrl-c") {
-    const { handoff: _handoff, ...rest } = base;
+    const { handoff: _handoff, resume: _resume, ...rest } = base;
     return { state: { ...rest, mode: "inbox", input: "" }, effects: [] };
   }
   if (key === "tab") return stay({ driver: otherDriver(state.driver) });
@@ -94,13 +170,17 @@ function promptKey(state: UiState, key: string): Step {
     return stay({ input: kept.join("") });
   }
   if (key === "enter") {
-    const { handoff, input, driver } = state;
+    const { handoff, input, driver, resume } = state;
     if (!handoff && !input.trim()) return stay({ notice: "type a prompt first" });
-    const { handoff: _handoff, ...rest } = base;
+    const { handoff: _handoff, resume: _resume, ...rest } = base;
     return {
       state: { ...rest, mode: "inbox", input: "" },
       effects: [
-        { type: "start", driver, ...(handoff ? { handoff } : { prompt: input.trim() }) } as Effect,
+        {
+          type: "start",
+          driver,
+          ...(handoff ? { handoff } : { prompt: input.trim(), ...(resume ? { resume } : {}) }),
+        } as Effect,
       ],
     };
   }
@@ -145,8 +225,12 @@ function gateKey(state: UiState, key: string): Step {
 
 export function reduce(state: UiState, key: string): Step {
   if (state.mode === "prompt") return promptKey(state, key);
-  if (GATE_KEYS.has(key)) return gateKey(state, key);
-  const { notice: _cleared, armed: _armed, ...base } = state;
+  if (GATE_KEYS.has(key)) {
+    const { armedVerb: _armedVerb, ...rest } = state;
+    return gateKey(rest, key);
+  }
+  if (DIGIT.test(key)) return shortcut(state, key);
+  const { notice: _cleared, armed: _armed, armedVerb: _armedVerb, ...base } = state;
   // Only the person's own move or Enter shows they chose the selected card.
   const { moved: _moved, ...chosen } = base;
   const last = state.cards.length - 1;

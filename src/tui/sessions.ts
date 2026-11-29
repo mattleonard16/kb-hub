@@ -20,6 +20,7 @@ type Live = {
   key: string;
   driver: Driver;
   title: string;
+  resume?: string;
   session: AgentSession;
   turn: Turn;
   runId: number | null;
@@ -55,9 +56,13 @@ export class LiveSessions {
     return this.sessions.size;
   }
 
-  async start(driver: Driver, what: { prompt: string } | { handoff: string }): Promise<void> {
+  async start(
+    driver: Driver,
+    what: { prompt: string } | { handoff: string },
+    resume?: string,
+  ): Promise<void> {
     try {
-      await this.startSession(driver, what);
+      await this.startSession(driver, what, resume);
     } catch (error) {
       this.o.onNotice(message(error));
     }
@@ -92,6 +97,7 @@ export class LiveSessions {
   private async startSession(
     driver: Driver,
     what: { prompt: string } | { handoff: string },
+    resume?: string,
   ): Promise<void> {
     const { ctx, db, root, store } = this.o;
     if (this.sessions.size >= MAX_LIVE) {
@@ -110,9 +116,11 @@ export class LiveSessions {
       title = `${driver}: handoff ${what.handoff}`;
     } else {
       prompt = what.prompt;
-      title = `${driver}: ${prompt.split("\n")[0]?.slice(0, MAX_TITLE_PROMPT) ?? ""}`;
+      title = resume
+        ? `${driver}: resume ${resume.slice(0, 8)}`
+        : `${driver}: ${prompt.split("\n")[0]?.slice(0, MAX_TITLE_PROMPT) ?? ""}`;
     }
-    const session = this.o.open(driver, { cwd: root, env: definedEnv(ctx) });
+    const session = this.o.open(driver, { cwd: root, env: definedEnv(ctx), resume });
     if (typeof session === "string") {
       this.o.onNotice(session);
       return;
@@ -122,6 +130,7 @@ export class LiveSessions {
       key: `s${this.counter}`,
       driver,
       title,
+      ...(resume ? { resume } : {}),
       session,
       turn: emptyTurn(),
       runId: null,
@@ -176,6 +185,7 @@ export class LiveSessions {
           ctx.now(),
         ).id;
         recordVerb(db, root, "run", live.driver, ctx.now());
+        if (live.resume) recordVerb(db, root, "resume", `${live.driver} ${live.resume}`, ctx.now());
         return;
       case "approval-requested":
         if (!answerable(event)) {

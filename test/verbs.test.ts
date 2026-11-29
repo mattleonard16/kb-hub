@@ -7,7 +7,7 @@ import { type RunArgs, runAgent } from "../src/commands/run.ts";
 import { runTest } from "../src/commands/test.ts";
 import { accept } from "../src/desk/actions.ts";
 import { ClaudeSession } from "../src/drivers/claude.ts";
-import { MAX_VERBS, recordVerb, topVerbs } from "../src/verbs/store.ts";
+import { MAX_VERBS, recordVerb, topVerbs, type Verb, verbAction } from "../src/verbs/store.ts";
 import { FakeClaude } from "./fake-claude.ts";
 import { CLAUDE_ENV, ctxFor, memLedger, tempDir, tempRepo } from "./helpers.ts";
 
@@ -99,7 +99,41 @@ describe("baton test", () => {
       .sort();
     const verbs = topVerbs(db, realpathSync(repo));
     expect(verbs.map((v) => v.kind)).toEqual(["test", "test"]);
-    expect(verbs.map((v) => v.arg).sort()).toEqual(stored);
+    expect(verbs.map((v) => (JSON.parse(v.arg) as string[]).join(" ")).sort()).toEqual(stored);
+    expect(verbs.map((v) => JSON.parse(v.arg)).sort()).toEqual([
+      ["sh", "-c", "exit 0"],
+      ["sh", "-c", "exit 1"],
+    ]);
+  });
+
+  test("a command that prints more than the output cap still records a result within the tail limit", async () => {
+    const repo = tempRepo();
+    dirs.push(repo);
+    const db = memLedger();
+    const out = await runTest(
+      ctxFor(repo),
+      db,
+      ["sh", "-c", "yes 0123456789 | head -n 2000000"],
+      true,
+      "ignore",
+    );
+    expect(out.code).toBe(0);
+    const row = db.query("SELECT output_tail FROM test_results").get() as { output_tail: string };
+    expect(Buffer.byteLength(row.output_tail)).toBeLessThanOrEqual(4096);
+    expect(row.output_tail).toContain("0123456789");
+  });
+
+  test("stdin ignore lets a command that reads stdin finish", async () => {
+    const repo = tempRepo();
+    dirs.push(repo);
+    const out = await runTest(
+      ctxFor(repo),
+      memLedger(),
+      ["sh", "-c", "read x; echo got"],
+      true,
+      "ignore",
+    );
+    expect(out.code).toBe(0);
   });
 
   test("inside an agent session or with no terminal it records nothing", async () => {
@@ -109,6 +143,43 @@ describe("baton test", () => {
     await runTest(ctxFor(repo, CLAUDE_ENV), db, ["sh", "-c", "exit 0"], true);
     await runTest(ctxFor(repo, {}, ":memory:", false), db, ["sh", "-c", "exit 0"], true);
     expect(verbRows(db)).toEqual([]);
+  });
+});
+
+describe("verbAction", () => {
+  const verb = (kind: Verb["kind"], arg: string): Verb => ({ kind, arg, count: 1, lastUsed: "" });
+
+  test("a test verb runs its argv, a run verb opens a driver, a resume verb carries the session id", () => {
+    expect(verbAction(verb("test", JSON.stringify(["bun", "test"])))).toEqual({
+      type: "test",
+      argv: ["bun", "test"],
+      label: "test: bun test",
+    });
+    expect(verbAction(verb("run", "claude"))).toEqual({
+      type: "run",
+      driver: "claude",
+      label: "new claude session",
+    });
+    expect(verbAction(verb("resume", "codex 0123456789abc"))).toEqual({
+      type: "resume",
+      driver: "codex",
+      sessionId: "0123456789abc",
+      label: "resume codex 01234567",
+    });
+  });
+
+  test("accept, reject and edit are counted but not runnable", () => {
+    for (const kind of ["accept", "reject", "edit"] as const) {
+      expect(verbAction(verb(kind, ""))).toBeUndefined();
+    }
+  });
+
+  test("an old non-JSON test arg, an empty argv and a bad driver are not runnable", () => {
+    expect(verbAction(verb("test", "bun test"))).toBeUndefined();
+    expect(verbAction(verb("test", "[]"))).toBeUndefined();
+    expect(verbAction(verb("run", "gemini"))).toBeUndefined();
+    expect(verbAction(verb("resume", "gemini abc"))).toBeUndefined();
+    expect(verbAction(verb("resume", "claude"))).toBeUndefined();
   });
 });
 

@@ -7,10 +7,18 @@ import { runTest } from "../src/commands/test.ts";
 import { runTui } from "../src/commands/tui.ts";
 import type { AgentEvent } from "../src/drivers/types.ts";
 import type { Ledger } from "../src/ledger/db.ts";
-import { initialState, reduce, type UiState, withCards, withTurn } from "../src/tui/app.ts";
+import {
+  initialState,
+  reduce,
+  type UiState,
+  withCards,
+  withTurn,
+  withVerbs,
+} from "../src/tui/app.ts";
 import { render } from "../src/tui/render.ts";
 import { decodeKeys, KeyDecoder, type TuiIo } from "../src/tui/screen.ts";
 import { width } from "../src/tui/text.ts";
+import type { Verb } from "../src/verbs/store.ts";
 import { CLAUDE_ENV, ctxFor, memLedger, tempRepo } from "./helpers.ts";
 import { longTurn, recordClaudeTurn, recordCodexTurn } from "./turn-fixtures.ts";
 
@@ -420,6 +428,127 @@ describe("decodeKeys", () => {
     expect(decoder.feed("\x1b[200~fix a")).toEqual([]);
     expect(decoder.feed("\nand d\x1b[201~")).toEqual(["paste:fix a\nand d"]);
     expect(decoder.feed("j")).toEqual(["j"]);
+  });
+});
+
+describe("grown panel", () => {
+  const verb = (kind: Verb["kind"], arg: string, count = 1): Verb => ({
+    kind,
+    arg,
+    count,
+    lastUsed: "",
+  });
+  const argv = (...parts: string[]) => JSON.stringify(parts);
+  const withPanel = (...verbs: Verb[]) => withVerbs(initialState("repo", []), verbs);
+  const press = (state: UiState, ...keys: string[]) =>
+    keys.reduce((s, key) => reduce(s, key).state, state);
+
+  test("a test shortcut runs only on the same digit twice", () => {
+    const armed = reduce(withPanel(verb("test", argv("bun", "test"))), "1");
+    expect(armed.effects).toEqual([]);
+    expect(armed.state.armedVerb).toEqual({ key: "1", argv: ["bun", "test"] });
+    expect(armed.state.notice).toBe('run "test: bun test"? press 1 again');
+    const second = reduce(armed.state, "1");
+    expect(second.effects).toEqual([{ type: "test", argv: ["bun", "test"] }]);
+    expect(second.state.armedVerb).toBeUndefined();
+  });
+
+  test("a test shortcut runs nothing when the shortcuts reorder before the second press", () => {
+    const armed = reduce(withPanel(verb("test", argv("a"), 2), verb("test", argv("b"))), "1").state;
+    const reordered = withVerbs(armed, [verb("test", argv("b"), 3), verb("test", argv("a"), 2)]);
+    const second = reduce(reordered, "1");
+    expect(second.effects).toEqual([]);
+    expect(second.state.notice).toContain("the shortcuts changed");
+  });
+
+  test("the command waiting for its second press is shown in full in the right pane", () => {
+    const long = ["sh", "-c", `${"x".repeat(150)} END\x1b[2J`];
+    const armed = reduce(withPanel(verb("test", JSON.stringify(long))), "1").state;
+    const text = render(armed, { cols: 80, rows: 24 }).map(strip).join("");
+    expect(text).toContain("press 1 again");
+    expect(text.replace(/[ │]/g, "")).toContain("u001b[2J");
+    expect(HIDDEN.test(text)).toBe(false);
+  });
+
+  test("a different digit or another key disarms a test shortcut and runs nothing", () => {
+    const state = withPanel(verb("test", argv("a")), verb("test", argv("b")));
+    for (const key of ["2", "j", "x", "paste:1"]) {
+      const armed = reduce(state, "1").state;
+      const next = reduce(armed, key);
+      expect(next.state.armedVerb).toBeUndefined();
+      expect(next.effects.filter((e) => e.type === "test")).toEqual([]);
+      expect(reduce(next.state, "1").effects).toEqual([]);
+    }
+  });
+
+  test("a test shortcut does nothing while a test runs", () => {
+    const state = { ...withPanel(verb("test", argv("a"))), testing: true };
+    const first = reduce(state, "1");
+    expect(first.effects).toEqual([]);
+    expect(first.state.notice).toBe("a test is already running");
+  });
+
+  test("a digit with no entry says so", () => {
+    expect(reduce(withPanel(), "3").state.notice).toBe("no shortcut 3");
+  });
+
+  test("digits are text in prompt mode, and a paste key runs no shortcut", () => {
+    const typed = press(withPanel(verb("test", argv("a"))), "n", "1", "1");
+    expect(typed.input).toBe("11");
+    const pasted = reduce(withPanel(verb("test", argv("a"))), "paste:12");
+    expect(pasted.effects).toEqual([]);
+    expect(pasted.state.armedVerb).toBeUndefined();
+  });
+
+  test("a run shortcut opens the prompt with its driver and starts nothing until Enter", () => {
+    const opened = reduce(withPanel(verb("run", "claude")), "1");
+    expect(opened.effects).toEqual([]);
+    expect(opened.state.mode).toBe("prompt");
+    expect(opened.state.driver).toBe("claude");
+    const started = press(opened.state, "h", "i");
+    expect(reduce(started, "enter").effects).toEqual([
+      { type: "start", driver: "claude", prompt: "hi" },
+    ]);
+  });
+
+  test("a resume shortcut carries its session id to the start effect, and escape drops it", () => {
+    const opened = reduce(withPanel(verb("resume", "codex sess-1")), "1").state;
+    expect(opened.resume).toBe("sess-1");
+    expect(reduce(opened, "enter").effects).toEqual([]);
+    const typed = press(opened, "g", "o");
+    expect(reduce(typed, "enter").effects).toEqual([
+      { type: "start", driver: "codex", prompt: "go", resume: "sess-1" },
+    ]);
+    expect(reduce(typed, "escape").state.resume).toBeUndefined();
+  });
+
+  test("the panel lists only runnable verbs, in order, and renders escaped labels", () => {
+    const state = withPanel(
+      verb("accept", "", 9),
+      verb("test", argv("echo", "\x1b[2J"), 3),
+      verb("test", "old string", 2),
+      verb("run", "claude", 1),
+    );
+    const text = render(state, { cols: 80, rows: 24 }).map(strip);
+    expect(text.some((l) => l.includes("your shortcuts"))).toBe(true);
+    expect(text.some((l) => l.includes("1 test: echo") && l.includes("×3"))).toBe(true);
+    expect(text.some((l) => l.includes("2 new claude session"))).toBe(true);
+    expect(text.some((l) => l.includes("old string"))).toBe(false);
+    expect(text.join("\n")).not.toContain("\x1b[2J");
+  });
+
+  test("the panel keeps the exact size at 80x24, and a small body shows none", () => {
+    const state = withPanel(verb("test", argv("echo", "\x1b[2J日本語".repeat(10)), 12345));
+    for (const [cols, rows] of [
+      [80, 24],
+      [40, 8],
+    ] as const) {
+      const lines = render(state, { cols, rows });
+      expect(lines).toHaveLength(rows);
+      for (const line of lines) expect(width(strip(line))).toBe(cols);
+    }
+    expect(render(state, { cols: 40, rows: 8 }).map(strip).join("")).not.toContain("shortcuts");
+    expect(render(state, { cols: 80, rows: 13 }).map(strip).join("")).not.toContain("shortcuts");
   });
 });
 

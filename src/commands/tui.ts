@@ -3,11 +3,13 @@ import { CardStore } from "../cards/store.ts";
 import type { Ledger } from "../ledger/db.ts";
 import { type Ctx, invalid, isPerson, type Outcome, ok } from "../lib/context.ts";
 import { openDriver } from "../run/open.ts";
-import { initialState, reduce, withCards, withTurn } from "../tui/app.ts";
+import { initialState, reduce, withCards, withTurn, withVerbs } from "../tui/app.ts";
 import { render } from "../tui/render.ts";
 import { type TuiIo, terminalIo } from "../tui/screen.ts";
 import { LiveSessions, type Opener } from "../tui/sessions.ts";
+import { MAX_VERBS, topVerbs } from "../verbs/store.ts";
 import { requireRoot } from "./root.ts";
+import { runTest } from "./test.ts";
 
 const FRAME_MS = 16;
 
@@ -34,7 +36,8 @@ export async function runTui(
   const root = requireRoot(ctx);
   const store = new CardStore(db, root, ctx.now);
   store.refresh(ctx);
-  let state = initialState(basename(root), store.inbox());
+  let state = withVerbs(initialState(basename(root), store.inbox()), topVerbs(db, root, MAX_VERBS));
+  let closed = false;
 
   const screen = io ?? terminalIo();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -45,6 +48,25 @@ export async function runTui(
   const schedule = () => {
     timer ??= setTimeout(paint, FRAME_MS);
   };
+  const reloadVerbs = () => {
+    state = withVerbs(state, topVerbs(db, root, MAX_VERBS));
+  };
+  // Not awaited by the key loop: keys and gates keep working while the command runs.
+  const startTest = (argv: string[], label: string) => {
+    state = { ...state, testing: true, notice: `running ${label}…` };
+    const finish = (notice: string) => {
+      if (closed) return;
+      store.refresh(ctx);
+      state = { ...withCards(state, store.inbox()), testing: false, notice };
+      reloadVerbs();
+      schedule();
+    };
+    // The child gets no stdin: in raw mode it would read the person's keys.
+    runTest(ctx, db, argv, true, "ignore").then(
+      (outcome) => finish(outcome.text.split("\n")[0] ?? ""),
+      (error) => finish(error instanceof Error ? error.message : String(error)),
+    );
+  };
   const stopResize = screen.onResize(schedule);
   const sessions = new LiveSessions({
     ctx,
@@ -54,6 +76,7 @@ export async function runTui(
     open,
     onInput: (sessionKey, input) => {
       state = withCards(withTurn(state, sessionKey, input), store.inbox());
+      if (input.type === "session-started") reloadVerbs();
       schedule();
     },
     onNotice: (notice) => {
@@ -63,6 +86,7 @@ export async function runTui(
   });
   const stopCards = store.onChange(() => {
     state = withCards(state, store.inbox());
+    reloadVerbs();
     schedule();
   });
   try {
@@ -79,7 +103,13 @@ export async function runTui(
         else if (effect.type === "refresh") store.refresh(ctx);
         else if (effect.type === "start") {
           const { type: _type, driver, ...what } = effect;
-          void sessions.start(driver, what);
+          if ("handoff" in what) void sessions.start(driver, what).then(reloadVerbs);
+          else {
+            const { resume, ...prompt } = what;
+            void sessions.start(driver, prompt, resume).then(reloadVerbs);
+          }
+        } else if (effect.type === "test") {
+          startTest(effect.argv, `test: ${effect.argv.join(" ")}`);
         } else await sessions.answer(effect.sessionKey, effect.gateId, effect.decision);
       }
       state = withCards(state, store.inbox());
@@ -90,6 +120,7 @@ export async function runTui(
     const message = error instanceof Error ? error.message : String(error);
     return invalid({ ok: false, error: message }, `baton: ${message}`);
   } finally {
+    closed = true;
     await sessions.closeAll();
     stopCards();
     if (timer) clearTimeout(timer);

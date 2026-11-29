@@ -6,6 +6,9 @@ import { DEFAULT_LIMIT_BYTES, sanitize, tailBytes } from "../lib/sanitize.ts";
 import { recordVerb } from "../verbs/store.ts";
 import { requireRoot } from "./root.ts";
 
+/** Only the end of the output is kept: a runaway command must not grow the process. */
+export const MAX_OUTPUT_CHARS = 4 * 1024 * 1024;
+
 export type TestCounts = { passed: number; failed: number };
 
 /**
@@ -70,6 +73,7 @@ export async function runTest(
   db: Ledger,
   cmd: string[],
   quiet = false,
+  stdin: "inherit" | "ignore" = "inherit",
 ): Promise<Outcome> {
   if (cmd.length === 0) throw new UsageError("usage: baton test -- <command> [args...]");
   const root = requireRoot(ctx);
@@ -79,23 +83,24 @@ export async function runTest(
   const proc = Bun.spawn(cmd, {
     cwd: ctx.cwd,
     env: ctx.env,
-    stdin: "inherit",
+    stdin,
     stdout: "pipe",
     stderr: "pipe",
   });
-  const chunks: string[] = [];
+  let output = "";
   const pump = async (stream: ReadableStream<Uint8Array>, sink: NodeJS.WriteStream) => {
     const decoder = new TextDecoder();
     for await (const chunk of stream) {
       const text = decoder.decode(chunk, { stream: true });
-      chunks.push(text);
+      output += text;
+      if (output.length > 2 * MAX_OUTPUT_CHARS) output = output.slice(-MAX_OUTPUT_CHARS);
       if (!quiet) sink.write(text);
     }
   };
   await Promise.all([pump(proc.stdout, process.stdout), pump(proc.stderr, process.stderr)]);
   const exitCode = await proc.exited;
   const duration = Math.round(performance.now() - started);
-  const output = chunks.join("");
+  output = output.slice(-MAX_OUTPUT_CHARS);
   const counts = parseCounts(output, exitCode);
   const run = ensureRun(db, ctx.identity, "env", ctx.now());
   const row = db
@@ -120,7 +125,7 @@ export async function runTest(
       now: ctx.now().toISOString(),
     });
   if (!row) throw new Error("could not record the test result");
-  if (isPerson(ctx)) recordVerb(db, root, "test", row.cmd, ctx.now());
+  if (isPerson(ctx)) recordVerb(db, root, "test", JSON.stringify(cmd), ctx.now());
   const verdict = exitCode === 0 ? "passed" : "failed";
   const summary = `baton: test ${row.id} ${verdict} (${counts.passed} passed, ${counts.failed} failed) at ${commit?.slice(0, 7) ?? "no commit"}${dirty ? " +dirty" : ""}`;
   return {

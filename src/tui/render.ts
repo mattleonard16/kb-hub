@@ -1,7 +1,7 @@
 import type { Card, CardKind } from "../cards/store.ts";
 import { menuFor, visible } from "../run/gates.ts";
 import { type TurnSnapshot, view } from "../turns/compile.ts";
-import { liveGate, type UiState } from "./app.ts";
+import { liveGate, panel, type UiState } from "./app.ts";
 import { fit, width, wrap } from "./text.ts";
 
 const INVERSE = "\x1b[7m";
@@ -96,13 +96,43 @@ function cardPane(card: Card, w: number, body: number): Line[] {
 }
 
 function rightPane(state: UiState, w: number, body: number): Line[] {
+  // The footer can cut a long command, so the command waiting for its second press is shown
+  // here in full, as its exact arguments.
+  if (state.armedVerb) {
+    const { key, argv } = state.armedVerb;
+    return [
+      [`run this command? press ${key} again; any other key cancels`, BOLD],
+      ...wrap(JSON.stringify(argv), w).map((line): Line => [line]),
+    ].slice(0, body) as Line[];
+  }
   const card = state.cards[state.selected];
   if (!card) return [];
   const turn = card.sessionKey ? state.turns[card.sessionKey] : undefined;
   return turn ? turnPane(view(turn), w, body) : cardPane(card, w, body);
 }
 
+const PANEL_MIN_BODY = 12;
+
+function panelLines(state: UiState, w: number, body: number): string[] {
+  const entries = panel(state);
+  if (body < PANEL_MIN_BODY || entries.length === 0) return [];
+  const room = Math.floor(body / 3);
+  const rows = entries.slice(0, room - 1).map(({ n, action, count }) => {
+    const suffix = `  ×${count}`;
+    return fit(`${n} ${action.label}`, w - width(suffix)) + suffix;
+  });
+  return [styled(fit("your shortcuts", w), DIM), ...rows];
+}
+
 function leftPane(state: UiState, w: number, body: number): string[] {
+  const shortcuts = panelLines(state, w, body);
+  const rows = body - shortcuts.length;
+  const blank = fit("", w);
+  const cards = cardLines(state, w, rows);
+  return [...cards, ...Array.from({ length: rows - cards.length }, () => blank), ...shortcuts];
+}
+
+function cardLines(state: UiState, w: number, body: number): string[] {
   if (state.cards.length === 0) return [fit("no cards: nothing waits for you", w)];
   const top = state.selected >= body ? state.selected - body + 1 : 0;
   return state.cards.slice(top, top + body).map((card, i) => {
@@ -115,7 +145,12 @@ function leftPane(state: UiState, w: number, body: number): string[] {
 
 /** The end of the typed text stays visible, so the person sees what they are typing. */
 function promptFooter(state: UiState, cols: number): string {
-  const hints = `${state.handoff ? ` handoff ${state.handoff} ·` : ""}${PROMPT_HINTS}`;
+  const target = state.handoff
+    ? ` handoff ${state.handoff} ·`
+    : state.resume
+      ? ` resume ${state.resume.slice(0, 8)} ·`
+      : "";
+  const hints = `${target}${PROMPT_HINTS}`;
   const tail = state.notice ? `${hints}  ·  ${state.notice}` : hints;
   const room = Math.max(12, cols - width(visible(tail)));
   const prefix = `${state.driver} › `;

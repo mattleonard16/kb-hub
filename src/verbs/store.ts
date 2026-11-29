@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Ledger } from "../ledger/db.ts";
+import type { Driver } from "../run/open.ts";
 
 export type VerbKind = "test" | "run" | "resume" | "accept" | "reject" | "edit";
 export type Verb = { kind: VerbKind; arg: string; count: number; lastUsed: string };
@@ -33,6 +34,48 @@ export function recordVerb(db: Ledger, repo: string, kind: VerbKind, arg: string
          ORDER BY count DESC, last_used DESC LIMIT $keep)`,
     ).run({ repo, kind, arg: arg.slice(0, MAX_ARG), keep: MAX_VERBS - 1 });
   })();
+}
+
+const Argv = z.array(z.string()).nonempty();
+const Drivers = z.enum(["claude", "codex"]);
+
+export type VerbAction =
+  | { type: "test"; argv: string[]; label: string }
+  | { type: "run"; driver: Driver; label: string }
+  | { type: "resume"; driver: Driver; sessionId: string; label: string };
+
+/** What the panel can run for a verb; accept, reject and edit are only counted. */
+export function verbAction(verb: Verb): VerbAction | undefined {
+  if (verb.kind === "test") {
+    let json: unknown;
+    try {
+      json = JSON.parse(verb.arg);
+    } catch {
+      return undefined;
+    }
+    const argv = Argv.safeParse(json);
+    return argv.success
+      ? { type: "test", argv: argv.data, label: `test: ${argv.data.join(" ")}` }
+      : undefined;
+  }
+  if (verb.kind === "run") {
+    const driver = Drivers.safeParse(verb.arg);
+    return driver.success
+      ? { type: "run", driver: driver.data, label: `new ${driver.data} session` }
+      : undefined;
+  }
+  if (verb.kind === "resume") {
+    const [name, sessionId, ...extra] = verb.arg.split(" ");
+    const driver = Drivers.safeParse(name);
+    if (!driver.success || !sessionId || extra.length > 0) return undefined;
+    return {
+      type: "resume",
+      driver: driver.data,
+      sessionId,
+      label: `resume ${driver.data} ${sessionId.slice(0, 8)}`,
+    };
+  }
+  return undefined;
 }
 
 /** The person's most used actions in this repo, most used first, then most recent. */

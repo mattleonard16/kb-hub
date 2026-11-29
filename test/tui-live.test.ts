@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
 import { handoffCreate } from "../src/commands/handoff.ts";
 import { runTest } from "../src/commands/test.ts";
 import { runTui } from "../src/commands/tui.ts";
 import { ClaudeSession } from "../src/drivers/claude.ts";
 import type { AgentEvent, AgentEventListener, AgentSession } from "../src/drivers/types.ts";
-import type { Driver } from "../src/run/open.ts";
+import type { Driver, SessionStart } from "../src/run/open.ts";
 import type { TuiIo } from "../src/tui/screen.ts";
+import { recordVerb } from "../src/verbs/store.ts";
 import { assistant, FakeClaude, initMessage, resultMessage, toolResult } from "./fake-claude.ts";
 import { CLAUDE_ENV, ctxFor, memLedger, sh, tempRepo } from "./helpers.ts";
 
@@ -157,6 +158,56 @@ function writeTurn(seen: { ran?: boolean }, tool: { defaultToNo?: boolean } = {}
     f.emit(resultMessage());
   };
 }
+
+describe("baton tui grown panel", () => {
+  const countOf = (r: Rig, kind: string) =>
+    (
+      r.db.query("SELECT count FROM verbs WHERE kind = $kind").get({ kind }) as {
+        count: number;
+      } | null
+    )?.count;
+
+  test("a resume shortcut, typing and Enter open a session with that id and count the resume", async () => {
+    const r = rig();
+    recordVerb(r.db, realpathSync(r.repo), "resume", "claude sess-abcdef123", new Date());
+    const starts: SessionStart[] = [];
+    const open = (_driver: Driver, start: SessionStart) => {
+      starts.push(start);
+      return new StubSession((s) =>
+        s.emit({ type: "session-started", vendor: "claude", sessionId: "sess-abcdef123" }),
+      );
+    };
+    const done = launch(r, open);
+    await r.until(() => r.frame().includes("resume claude sess-abc"), "the panel");
+    r.press("1");
+    await r.until(() => r.frame().includes("resume sess-abc"), "the resume prompt");
+    expect(starts).toEqual([]);
+    r.type("go");
+    r.press("enter");
+    await r.until(() => countOf(r, "resume") === 2, "the resume verb");
+    expect(starts.map((s) => s.resume)).toEqual(["sess-abcdef123"]);
+    await r.until(() => r.frame().includes("claude: resume sess-abc"), "the live card title");
+    r.press("q");
+    await done;
+  });
+
+  test("a test shortcut runs after two presses with no stdin, records a result and counts up", async () => {
+    const r = rig();
+    const ctx = ctxFor(r.repo);
+    await runTest(ctx, r.db, ["sh", "-c", "read x; echo got"], true, "ignore");
+    const rows = () => (r.db.query("SELECT id FROM test_results").all() as unknown[]).length;
+    const done = launch(r, () => "no agent here");
+    await r.until(() => r.frame().includes("test: sh -c read x; echo got"), "the panel");
+    r.press("1");
+    await r.until(() => r.frame().includes('run "test: sh'), "the arm notice");
+    expect(rows()).toBe(1);
+    r.press("1");
+    await r.until(() => rows() === 2, "the second result");
+    await r.until(() => r.frame().includes("×2"), "the count");
+    r.press("q");
+    await done;
+  });
+});
 
 describe("baton tui starts sessions", () => {
   test("nothing opens before Enter in prompt mode, and one session opens after it", async () => {
