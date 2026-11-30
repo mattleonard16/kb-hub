@@ -8,6 +8,9 @@ import { cut, width, wrap } from "./text.ts";
  * The only escape codes render() emits: reset, bold, dim, inverse, and the terminal's own red,
  * green, yellow, cyan and bright black, so the person's theme sets the colors.
  */
+/** The done mark. Plain ASCII: some terminal fonts draw U+2713 as a square root sign. */
+export const DONE = "+";
+
 export const SGR_CODES = [0, 1, 2, 7, 31, 32, 33, 36, 90] as const;
 type Sgr = (typeof SGR_CODES)[number];
 const [RESET, BOLD, DIM, INVERSE, RED, GREEN, YELLOW, CYAN, GRAY] = SGR_CODES;
@@ -125,7 +128,7 @@ const TITLES: Record<Section, string> = {
 function glyphOf(card: Card, section: Section): { glyph: string; style: Sgr[]; title: Sgr[] } {
   if (section === "needs") return { glyph: "▲", style: [YELLOW], title: [] };
   if (section === "working") return { glyph: "●", style: [CYAN], title: [] };
-  if (section === "done") return { glyph: "✓", style: [GREEN, BOLD], title: [BOLD] };
+  if (section === "done") return { glyph: DONE, style: [GREEN, BOLD], title: [BOLD] };
   if (card.kind === "handoff") return { glyph: "⇄", style: [], title: [] };
   if (card.kind === "test") return { glyph: "✗", style: [RED], title: [] };
   return { glyph: "■", style: toneOf(card.status)?.style ?? [GRAY], title: [] };
@@ -242,7 +245,7 @@ function activity(s: TurnSnapshot, w: number, room: number): Row[] {
     const status = c.running
       ? sp("… running", CYAN)
       : c.exitCode === 0
-        ? sp("✓ 0", GREEN)
+        ? sp(`${DONE} 0`, GREEN)
         : sp(`✗ ${c.exitCode ?? "?"}`, RED);
     return line(w, [sp(" "), sp("$ ", DIM), sp(c.command)], [status, sp(" ")]);
   });
@@ -480,7 +483,7 @@ function topBar(state: UiState, cols: number): Row {
   const parts = [
     stat(count("needs"), "▲", "needs you", YELLOW),
     stat(count("working"), "●", "working", CYAN),
-    stat(count("done"), "✓", "done", GREEN),
+    stat(count("done"), DONE, "done", GREEN),
   ].filter((part) => part.length > 0);
   const mid = parts.flatMap((part, i): Row => (i === 0 ? part : [sp("   "), ...part]));
   const left: Row = [sp(" "), sp("▌", CYAN), sp("baton", BOLD), sp(`  ${state.repo}`)];

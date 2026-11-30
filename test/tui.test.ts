@@ -17,7 +17,7 @@ import {
   withVerbs,
 } from "../src/tui/app.ts";
 import { render, SGR_CODES } from "../src/tui/render.ts";
-import { decodeKeys, KeyDecoder, type TuiIo } from "../src/tui/screen.ts";
+import { decodeKeys, KeyDecoder, keysFrom, type TuiIo } from "../src/tui/screen.ts";
 import { width, wrap } from "../src/tui/text.ts";
 import type { Verb } from "../src/verbs/store.ts";
 import { CLAUDE_ENV, ctxFor, memLedger, tempRepo } from "./helpers.ts";
@@ -198,11 +198,11 @@ describe("render", () => {
         .join("\n");
     };
     const claude = pane("claude");
-    for (const expected of ["ls -la", "✓ 0", "done", "tokens 20", "fake-claude"]) {
+    for (const expected of ["ls -la", "+ 0", "done", "tokens 20", "fake-claude"]) {
       expect(claude).toContain(expected);
     }
     const codex = pane("codex");
-    for (const expected of ["ls -la", "✓ 0", "~ a.txt", "working", "tokens 15"]) {
+    for (const expected of ["ls -la", "+ 0", "~ a.txt", "working", "tokens 15"]) {
       expect(codex).toContain(expected);
     }
   });
@@ -507,6 +507,27 @@ describe("decodeKeys", () => {
     expect(decodeKeys("\t")).toEqual(["tab"]);
   });
 
+  test("a paste marker split after its first byte is still one paste", () => {
+    const decoder = new KeyDecoder();
+    const keys = [
+      ...decoder.feed("\x1b"),
+      ...decoder.feed("[200~a"),
+      ...decoder.feed("d"),
+      ...decoder.feed("\x1b[201~"),
+    ];
+    expect(keys).toEqual(["paste:ad"]);
+  });
+
+  test("a lone escape is a key once flushed or once the next chunk does not continue a marker", () => {
+    const flushed = new KeyDecoder();
+    expect(flushed.feed("\x1b")).toEqual([]);
+    expect(flushed.pending()).toBe(true);
+    expect(flushed.flush()).toEqual(["escape"]);
+    expect(flushed.pending()).toBe(false);
+    const next = new KeyDecoder();
+    expect([...next.feed("\x1b"), ...next.feed("x")]).toEqual(["escape", "x"]);
+  });
+
   test("a chunk with several printable keys is one paste, without its control bytes", () => {
     expect(decodeKeys("jj\x00k\x07x\x1b[3~é")).toEqual(["paste:jjkxé"]);
     expect(decodeKeys("fix it\r\nadd docs")).toEqual(["paste:fix it\nadd docs"]);
@@ -523,7 +544,8 @@ describe("decodeKeys", () => {
     const decoder = new KeyDecoder();
     expect(decoder.feed("\x1b[20")).toEqual([]);
     expect(decoder.feed("0~a\x1b[201~")).toEqual(["paste:a"]);
-    expect(decoder.feed("\x1b")).toEqual(["escape"]);
+    expect(decoder.feed("\x1b")).toEqual([]);
+    expect(decoder.flush()).toEqual(["escape"]);
   });
 
   test("text after a paste end in the same read is paste, not keys", () => {
@@ -555,6 +577,80 @@ describe("decodeKeys", () => {
     expect(decoder.feed("\x1b[200~fix a")).toEqual([]);
     expect(decoder.feed("\nand d\x1b[201~")).toEqual(["paste:fix a\nand d"]);
     expect(decoder.feed("j")).toEqual(["j"]);
+  });
+});
+
+/** Stdin stand-in: next() stays pending until push(); like Bun, return() waits for a pending read. */
+function chunkQueue() {
+  const waiting: ((r: IteratorResult<unknown>) => void)[] = [];
+  const queued: unknown[] = [];
+  let ended = false;
+  return {
+    push(value: unknown) {
+      const waiter = waiting.shift();
+      if (waiter) waiter({ value, done: false });
+      else queued.push(value);
+    },
+    [Symbol.asyncIterator]() {
+      return {
+        next: () =>
+          new Promise<IteratorResult<unknown>>((resolve) => {
+            if (queued.length) resolve({ value: queued.shift(), done: false });
+            else if (ended) resolve({ value: undefined, done: true });
+            else waiting.push(resolve);
+          }),
+        return: () =>
+          new Promise<IteratorResult<unknown>>((resolve) => {
+            ended = true;
+            if (waiting.length) waiting.push(() => resolve({ value: undefined, done: true }));
+            else resolve({ value: undefined, done: true });
+          }),
+      };
+    },
+  };
+}
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("keysFrom", () => {
+  test("a lone ESC with no next chunk is Escape after the wait", async () => {
+    const queue = chunkQueue();
+    const keys = keysFrom(queue, 10);
+    queue.push("\x1b");
+    expect((await keys.next()).value).toBe("escape");
+    await keys.return(undefined);
+  });
+
+  test("a paste marker split across chunks inside the wait is one paste", async () => {
+    const queue = chunkQueue();
+    const keys = keysFrom(queue, 200);
+    queue.push("\x1b");
+    setTimeout(() => queue.push("[200~ad"), 5);
+    setTimeout(() => queue.push("\x1b[201~"), 10);
+    expect((await keys.next()).value).toBe("paste:ad");
+    await keys.return(undefined);
+  });
+
+  test("plain chunks arrive in order, including one after a flush", async () => {
+    const queue = chunkQueue();
+    const keys = keysFrom(queue, 10);
+    const seen: unknown[] = [];
+    queue.push("a");
+    queue.push("\x1b");
+    for (let i = 0; i < 2; i++) seen.push((await keys.next()).value);
+    setTimeout(() => queue.push("b"), 30);
+    queue.push("c");
+    for (let i = 0; i < 2; i++) seen.push((await keys.next()).value);
+    expect(seen).toEqual(["a", "escape", "c", "b"]);
+    await keys.return(undefined);
+  });
+
+  test("stopping while a read is pending does not wait for the next chunk", async () => {
+    const queue = chunkQueue();
+    const keys = keysFrom(queue, 10);
+    queue.push("\x1b");
+    expect((await keys.next()).value).toBe("escape");
+    const stopped = await Promise.race([keys.return(undefined).then(() => "done"), sleep(200)]);
+    expect(stopped).toBe("done");
   });
 });
 
@@ -762,7 +858,7 @@ describe("layout", () => {
     const top = screen(state).split("\n")[0] ?? "";
     expect(top).toContain("▲ 1 needs you");
     expect(top).toContain("● 1 working");
-    expect(top).toContain("✓ 1 done");
+    expect(top).toContain("+ 1 done");
     expect(top).toContain("baton");
     expect(top).toContain("codex");
     const empty = screen(initialState("repo", [])).split("\n")[0] ?? "";

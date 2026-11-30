@@ -46,6 +46,9 @@ const NAMED = new Set(["up", "down", "right", "left", "escape", "backspace", "ct
 
 export const PASTE = "paste:";
 
+/** How long a lone ESC waits for the rest of a paste marker before it is the Escape key. */
+const ESC_WAIT_MS = 50;
+
 /**
  * Turns raw stdin into keys. Pasted text must never act as keys: a newline in it would start
  * a session halfway through, and the rest would reach the inbox, where a, d and c answer
@@ -102,8 +105,8 @@ export class KeyDecoder {
       const start = rest.indexOf(PASTE_START);
       let plain = start < 0 ? rest : rest.slice(0, start);
       if (start < 0) {
-        // A lone ESC is the Escape key, so only "\x1b[" or longer waits for the next chunk.
-        const keep = partialMarker(plain, PASTE_START, 2);
+        // A lone ESC may start a marker, so it waits for the next chunk or for flush().
+        const keep = partialMarker(plain, PASTE_START, 1);
         this.carry = plain.slice(plain.length - keep);
         plain = plain.slice(0, plain.length - keep);
       }
@@ -117,6 +120,19 @@ export class KeyDecoder {
       rest = rest.slice(start + PASTE_START.length);
     }
     return keys;
+  }
+
+  /** True while a carried start of a marker waits for the next chunk. */
+  pending(): boolean {
+    return this.carry !== "" && this.paste === undefined && !this.draining;
+  }
+
+  /** Gives up waiting: the carried bytes were keys of their own. */
+  flush(): string[] {
+    if (!this.pending()) return [];
+    const carried = this.carry;
+    this.carry = "";
+    return typed(carried);
   }
 }
 
@@ -145,7 +161,48 @@ function typed(chunk: string): string[] {
 
 /** One chunk on its own; terminalIo keeps one KeyDecoder so a paste can span chunks. */
 export function decodeKeys(chunk: string): string[] {
-  return new KeyDecoder().feed(chunk);
+  const decoder = new KeyDecoder();
+  return [...decoder.feed(chunk), ...decoder.flush()];
+}
+
+/**
+ * Keys from a stream of stdin chunks. A lone ESC waits waitMs for the rest of a paste marker,
+ * then it is the Escape key. The generator owns its KeyDecoder.
+ */
+export async function* keysFrom(
+  chunks: AsyncIterable<unknown>,
+  waitMs = ESC_WAIT_MS,
+): AsyncGenerator<string> {
+  const decoder = new KeyDecoder();
+  const iterator = chunks[Symbol.asyncIterator]();
+  let read: Promise<IteratorResult<unknown>> | undefined;
+  try {
+    for (;;) {
+      read ??= iterator.next();
+      let result: IteratorResult<unknown> | undefined;
+      if (decoder.pending()) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), waitMs);
+        });
+        result = await Promise.race([read, timeout]);
+        clearTimeout(timer);
+        if (!result) {
+          yield* decoder.flush();
+          continue;
+        }
+      } else result = await read;
+      read = undefined;
+      if (result.done) return;
+      yield* decoder.feed(String(result.value));
+    }
+  } finally {
+    // Bun does not settle return() while a read is pending, until the next stdin write.
+    // Awaiting it would hang the exit, so a pending read is left to end on its own.
+    const closing = iterator.return?.();
+    if (read) closing?.catch(() => {});
+    else await closing;
+  }
 }
 
 /**
@@ -177,10 +234,7 @@ export function terminalIo(): TuiIo {
     draw(lines) {
       stdout.write(`\x1b[H${lines.map((line) => `${line}\x1b[K`).join("\r\n")}`);
     },
-    async *keys() {
-      const decoder = new KeyDecoder();
-      for await (const chunk of stdin) yield* decoder.feed(String(chunk));
-    },
+    keys: () => keysFrom(stdin),
     onResize(listener) {
       stdout.on("resize", listener);
       return () => stdout.off("resize", listener);

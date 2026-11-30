@@ -19,6 +19,7 @@ import {
   type SessionStart,
 } from "../run/open.ts";
 import { handoffPrompt } from "../run/prompt.ts";
+import { DONE } from "../tui/render.ts";
 import { recordVerb } from "../verbs/store.ts";
 import { requireRoot } from "./root.ts";
 
@@ -71,7 +72,7 @@ function describe(event: AgentEvent): string[] {
       return [`● ${event.vendor} ${event.sessionId.slice(0, 8)} ${event.model ?? "model unknown"}`];
     case "command":
       if (!event.finished) return [`  $ ${event.command}`];
-      return [event.exitCode === 0 ? "  ✓ exit 0" : `  ✗ exit ${event.exitCode ?? "?"}`];
+      return [event.exitCode === 0 ? `  ${DONE} exit 0` : `  ✗ exit ${event.exitCode ?? "?"}`];
     case "file-change":
       return [`  ~ ${event.paths.join(", ")}`];
     case "agent-message":
