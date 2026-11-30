@@ -6,8 +6,8 @@ import { requireRoot } from "./root.ts";
 /** Local-only by default: packets never travel through git. */
 export const IGNORED = [".baton/handoffs/"];
 
-export const SECTION_START = "<!-- baton:start -->";
-export const SECTION_END = "<!-- baton:end -->";
+const SECTION_START = "<!-- baton:start -->";
+const SECTION_END = "<!-- baton:end -->";
 
 export const AGENT_SECTION = `${SECTION_START}
 ## Baton (working with other agents)
@@ -44,7 +44,7 @@ function importsAgents(text: string): boolean {
   return /^@AGENTS\.md\s*$/m.test(text);
 }
 
-export type InitResult = { gitignore: string[]; instructions: string[] };
+type InitResult = { gitignore: string[]; instructions: string[] };
 
 /** `baton init`: .baton/, .gitignore entries and the agent instructions. */
 export function init(ctx: Ctx): Outcome {

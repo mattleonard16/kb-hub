@@ -57,7 +57,7 @@ export function untrustedReason(db: Ledger, root: string, id: string): string | 
   return null;
 }
 
-export type Loaded = {
+type Loaded = {
   id: string;
   path: string;
   text: string;
@@ -207,7 +207,7 @@ function filesTouched(root: string): string[] {
   return dirtyFiles(root).sort();
 }
 
-export type WriteResult =
+type WriteResult =
   | {
       ok: true;
       id: string;

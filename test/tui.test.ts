@@ -17,7 +17,7 @@ import {
   withVerbs,
 } from "../src/tui/app.ts";
 import { render, SGR_CODES } from "../src/tui/render.ts";
-import { decodeKeys, KeyDecoder, keysFrom, type TuiIo } from "../src/tui/screen.ts";
+import { KeyDecoder, keysFrom, type TuiIo } from "../src/tui/screen.ts";
 import { width, wrap } from "../src/tui/text.ts";
 import type { Verb } from "../src/verbs/store.ts";
 import { CLAUDE_ENV, ctxFor, memLedger, tempRepo } from "./helpers.ts";
@@ -496,6 +496,12 @@ describe("wrap", () => {
     for (const row of wrap("漢字漢字漢字 x", 3)) expect(width(row)).toBeLessThanOrEqual(3);
   });
 });
+
+/** One chunk on its own, with a lone ESC resolved as the Escape key. */
+function decodeKeys(chunk: string): string[] {
+  const decoder = new KeyDecoder();
+  return [...decoder.feed(chunk), ...decoder.flush()];
+}
 
 describe("decodeKeys", () => {
   test("decodes arrows, enter, backspace, ctrl-c, ctrl-d and a lone escape", () => {

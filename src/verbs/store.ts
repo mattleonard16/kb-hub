@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Ledger } from "../ledger/db.ts";
 import type { Driver } from "../run/open.ts";
 
-export type VerbKind = "test" | "run" | "resume" | "accept" | "reject" | "edit";
+type VerbKind = "test" | "run" | "resume" | "accept" | "reject" | "edit";
 export type Verb = { kind: VerbKind; arg: string; count: number; lastUsed: string };
 
 /** Rows kept per repo. */

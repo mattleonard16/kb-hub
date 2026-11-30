@@ -10,8 +10,8 @@ const MAX_IMPORT_DEPTH = 5;
 const HEADER =
   "These are the project's instruction files. Baton loaded them for you, because this session reads no Claude Code settings files.";
 
-export type ScopedRule = { file: string; globs: string[]; body: string };
-export type Skip = { path: string; reason: string };
+type ScopedRule = { file: string; globs: string[]; body: string };
+type Skip = { path: string; reason: string };
 export type Instructions = {
   /** Text for the system prompt. Empty when there is nothing to add. */
   append: string;

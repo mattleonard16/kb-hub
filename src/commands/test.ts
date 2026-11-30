@@ -7,9 +7,9 @@ import { recordVerb } from "../verbs/store.ts";
 import { requireRoot } from "./root.ts";
 
 /** Only the end of the output is kept: a runaway command must not grow the process. */
-export const MAX_OUTPUT_CHARS = 4 * 1024 * 1024;
+const MAX_OUTPUT_CHARS = 4 * 1024 * 1024;
 
-export type TestCounts = { passed: number; failed: number };
+type TestCounts = { passed: number; failed: number };
 
 /**
  * Reads pass and fail counts from common runner summaries (bun, jest, vitest, pytest,
@@ -40,7 +40,7 @@ export function parseCounts(output: string, exitCode: number): TestCounts {
 }
 
 /** Hash of the command and the blob ids of tracked test files: same suite, same hash. */
-export function suiteHash(root: string, cmd: string[]): string {
+function suiteHash(root: string, cmd: string[]): string {
   const files = git(root, ["ls-files", "-s"])
     .split("\n")
     .filter((l) => /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.[a-z]+$/.test(l));

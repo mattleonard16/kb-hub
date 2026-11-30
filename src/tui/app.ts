@@ -50,11 +50,11 @@ export type UiState = {
   helpBox: boolean;
 };
 
-export const MAX_PANEL = 9;
+const MAX_PANEL = 9;
 const MAX_UNSEEN = 200;
 
 export type Section = "needs" | "working" | "done" | "inbox";
-export const SECTIONS: readonly Section[] = ["needs", "working", "done", "inbox"];
+const SECTIONS: readonly Section[] = ["needs", "working", "done", "inbox"];
 
 export function sectionOf(card: Card, unseen: ReadonlySet<string>): Section {
   if (card.kind === "gate") return "needs";
@@ -69,7 +69,7 @@ export function ordered(cards: Card[], unseen: ReadonlySet<string> | string[]): 
   return SECTIONS.flatMap((section) => cards.filter((card) => sectionOf(card, seen) === section));
 }
 
-export type PanelEntry = { n: number; action: VerbAction; count: number };
+type PanelEntry = { n: number; action: VerbAction; count: number };
 
 /** The runnable verbs, in usage order; the entry's position is the digit that runs it. */
 export function panel(state: UiState): PanelEntry[] {
@@ -90,7 +90,7 @@ export type Effect =
   | { type: "test"; argv: string[] }
   | { type: "answer"; sessionKey: string; gateId: string; decision: string };
 
-export const MAX_INPUT = 4000;
+const MAX_INPUT = 4000;
 const MAX_TURNS = 20;
 const GATE_KEYS = new Set(["a", "s", "d", "c"]);
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });

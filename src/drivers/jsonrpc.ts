@@ -2,14 +2,14 @@ import { z } from "zod";
 
 export type RequestId = string | number;
 
-export type PeerHandlers = {
+type PeerHandlers = {
   onRequest(id: RequestId, method: string, params: unknown): void;
   onNotification(method: string, params: unknown): void;
   onProtocolError(error: Error): void;
   onExit(code: number | null): void;
 };
 
-export type PeerOptions = {
+type PeerOptions = {
   command: string[];
   cwd: string;
   env?: Record<string, string>;

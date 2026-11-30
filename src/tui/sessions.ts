@@ -17,7 +17,7 @@ import { recordVerb } from "../verbs/store.ts";
 
 export type Opener = (driver: Driver, start: SessionStart) => AgentSession | string;
 
-export const MAX_LIVE = 4;
+const MAX_LIVE = 4;
 
 const MAX_TITLE_PROMPT = 80;
 // The driver reports a dead child as an error event and never sends turn-completed after it.

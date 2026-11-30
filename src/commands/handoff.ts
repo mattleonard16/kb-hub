@@ -145,7 +145,7 @@ export function handoffList(ctx: Ctx, db: Ledger): Outcome {
   return ok(rows, text);
 }
 
-export type EditOpts = { file?: string | undefined; editor?: string | undefined };
+type EditOpts = { file?: string | undefined; editor?: string | undefined };
 
 /**
  * The redline flow. Opens the packet in $EDITOR (or applies `--file`), then records the saved

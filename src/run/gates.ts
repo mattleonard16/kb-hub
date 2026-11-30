@@ -2,7 +2,7 @@ import type { AgentEvent } from "../drivers/types.ts";
 
 export type Gate = Extract<AgentEvent, { type: "approval-requested" }>;
 
-export const KEYS: [key: string, decision: string, label: string][] = [
+const KEYS: [key: string, decision: string, label: string][] = [
   ["a", "accept", "approve"],
   ["s", "acceptForSession", "approve for session"],
   ["d", "decline", "deny"],
@@ -51,7 +51,7 @@ export function answerLine(decision: string): string {
   return `  → ${SENT[decision] ?? decision}`;
 }
 
-export type GateStep =
+type GateStep =
   | { type: "answer"; decision: string }
   | { type: "confirm"; key: string; line: string }
   | { type: "disarm" }

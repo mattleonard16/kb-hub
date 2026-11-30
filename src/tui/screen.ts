@@ -159,12 +159,6 @@ function typed(chunk: string): string[] {
   return printable <= 1 ? keys : [PASTE + pasteText(chunk)];
 }
 
-/** One chunk on its own; terminalIo keeps one KeyDecoder so a paste can span chunks. */
-export function decodeKeys(chunk: string): string[] {
-  const decoder = new KeyDecoder();
-  return [...decoder.feed(chunk), ...decoder.flush()];
-}
-
 /**
  * Keys from a stream of stdin chunks. A lone ESC waits waitMs for the rest of a paste marker,
  * then it is the Escape key. The generator owns its KeyDecoder.

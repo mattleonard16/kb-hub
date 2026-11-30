@@ -6,7 +6,7 @@ import { waitingHandoffs } from "../packet/store.ts";
 
 type GateEvent = Extract<AgentEvent, { type: "approval-requested" }>;
 
-export type CardKind = "gate" | "turn" | "handoff" | "test";
+type CardKind = "gate" | "turn" | "handoff" | "test";
 
 export type Card = {
   key: string;

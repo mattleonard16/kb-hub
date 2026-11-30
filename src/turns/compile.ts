@@ -3,7 +3,7 @@ import type { AgentEvent, ApprovalKind, TokenUsage, Vendor } from "../drivers/ty
 /** The person's answer is not a vendor event, so the caller feeds it in. */
 export type TurnInput = AgentEvent | { type: "gate-answered"; id: string; decision: string };
 
-export type CommandRow = { command: string; running: boolean; exitCode?: number };
+type CommandRow = { command: string; running: boolean; exitCode?: number };
 
 export type OpenGate = {
   id: string;
@@ -38,7 +38,7 @@ export type TurnSnapshot = {
 };
 
 /** The stored input is clipped like the snapshot, and the vendor's raw request is dropped. */
-export type TurnDelta = { seq: number; input: TurnInput };
+type TurnDelta = { seq: number; input: TurnInput };
 
 /** snapshot is the state at seq === base; deltas are base+1..seq. */
 export type Turn = { base: number; seq: number; snapshot: TurnSnapshot; deltas: TurnDelta[] };
@@ -47,11 +47,11 @@ export const MAX_DELTAS = 500;
 export const MAX_COMMANDS = 100;
 export const MAX_FILES = 500;
 export const MAX_MESSAGE = 4000;
-export const MAX_COMMAND = 2000;
-export const MAX_SUMMARY = 4000;
-export const MAX_ERRORS = 20;
+const MAX_COMMAND = 2000;
+const MAX_SUMMARY = 4000;
+const MAX_ERRORS = 20;
 export const MAX_ERROR = 500;
-export const MAX_PATH = 1000;
+const MAX_PATH = 1000;
 export const MAX_GATES = 32;
 
 const clip = (text: string, max: number): string => (text.length > max ? text.slice(0, max) : text);

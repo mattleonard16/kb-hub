@@ -13,7 +13,7 @@ export type Identity = {
   agent: boolean;
 };
 
-export const UNKNOWN = "unknown";
+const UNKNOWN = "unknown";
 
 type Env = Record<string, string | undefined>;
 

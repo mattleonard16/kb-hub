@@ -1,4 +1,4 @@
-export class GitError extends Error {}
+class GitError extends Error {}
 
 /** Runs git and returns trimmed stdout; throws GitError on a non-zero exit. */
 export function git(cwd: string, args: string[]): string {

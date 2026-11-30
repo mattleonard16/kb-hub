@@ -2,7 +2,7 @@ import { FIELD_ORDER } from "./schema.ts";
 
 const FENCE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 
-export type ParsedPacket =
+type ParsedPacket =
   | { ok: true; data: Record<string, unknown>; body: string }
   | { ok: false; error: string };
 

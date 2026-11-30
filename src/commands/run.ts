@@ -36,7 +36,7 @@ export type RunArgs = {
  * `keys()` resolves with one key press, or undefined when no more keys will come. It stops
  * waiting when the signal aborts. `open` replaces the real drivers in tests.
  */
-export type RunIo = {
+type RunIo = {
   out: (line: string) => void;
   keys: (signal?: AbortSignal) => Promise<string | undefined>;
   open?: (driver: Driver, start: SessionStart) => AgentSession;
