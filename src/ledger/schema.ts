@@ -135,4 +135,31 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX test_results_repo ON test_results (repo, recorded);
   CREATE INDEX commits_repo ON commits (repo, committed);
   `,
+  `
+  CREATE TABLE cards (
+    id INTEGER PRIMARY KEY,
+    repo TEXT NOT NULL,
+    run_id INTEGER REFERENCES runs(id),
+    kind TEXT NOT NULL CHECK (kind IN ('turn', 'handoff', 'test')),
+    ref TEXT NOT NULL,
+    status TEXT,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done')),
+    paths TEXT NOT NULL DEFAULT '[]',
+    counts TEXT NOT NULL DEFAULT '{}',
+    created TEXT NOT NULL,
+    updated TEXT NOT NULL,
+    UNIQUE (repo, kind, ref)
+  );
+  CREATE INDEX cards_inbox ON cards (repo, state, updated);
+  `,
+  `
+  CREATE TABLE verbs (
+    repo TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('test', 'run', 'resume', 'accept', 'reject', 'edit')),
+    arg TEXT NOT NULL DEFAULT '',
+    count INTEGER NOT NULL DEFAULT 0,
+    last_used TEXT NOT NULL,
+    PRIMARY KEY (repo, kind, arg)
+  );
+  `,
 ];

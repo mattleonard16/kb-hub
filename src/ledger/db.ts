@@ -50,7 +50,7 @@ export type RunRow = {
 
 /**
  * Finds or creates the run for a harness identity. Keyed on (vendor, session_id), so the
- * git hooks, `baton test` and a later headless import of the same session share one row.
+ * `baton test` and `baton run` of the same session share one row.
  * A known model never gets overwritten by "unknown".
  */
 export function ensureRun(db: Ledger, id: Identity, source: string, now: Date): RunRow {
@@ -80,10 +80,4 @@ export function ensureRun(db: Ledger, id: Identity, source: string, now: Date): 
 export function getRun(db: Ledger, id: number | null): RunRow | null {
   if (id === null) return null;
   return db.query<RunRow, [number]>("SELECT * FROM runs WHERE id = ?").get(id);
-}
-
-/** "claude-code:claude-opus-5-5", or "unknown" for an unidentified run. */
-export function runLabel(run: RunRow | null): string {
-  if (!run || run.vendor === "unknown") return "unknown";
-  return `${run.vendor}:${run.model}`;
 }

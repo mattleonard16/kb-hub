@@ -3,14 +3,7 @@ import type { Ledger } from "../ledger/db.ts";
 import { type Ctx, type Outcome, ok } from "../lib/context.ts";
 import { repoRoot } from "../lib/git.ts";
 
-const TABLES = [
-  "runs",
-  "commits",
-  "test_results",
-  "handoffs",
-  "packet_revisions",
-  "verdicts",
-] as const;
+const TABLES = ["runs", "test_results", "handoffs", "packet_revisions", "verdicts"] as const;
 
 /** `baton status`: the identity Baton detected and how much the ledger holds. */
 export function status(ctx: Ctx, db: Ledger): Outcome {

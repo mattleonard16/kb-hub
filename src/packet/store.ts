@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { ensureRun, type Ledger, type RunRow } from "../ledger/db.ts";
+import { ensureRun, getRun, type Ledger, type RunRow } from "../ledger/db.ts";
 import { authorOf, type Ctx } from "../lib/context.ts";
 import { dirtyFiles, headCommit, tryGit } from "../lib/git.ts";
 import { sanitize } from "../lib/sanitize.ts";
@@ -57,7 +57,7 @@ export function untrustedReason(db: Ledger, root: string, id: string): string | 
   return null;
 }
 
-export type Loaded = {
+type Loaded = {
   id: string;
   path: string;
   text: string;
@@ -163,13 +163,38 @@ export function syncOutsideEdits(ctx: Ctx, db: Ledger, root: string, id: string)
   });
 }
 
+/** Handoffs no one has accepted or picked up yet. Untrusted packets are skipped. */
+export function waitingHandoffs(
+  ctx: Ctx,
+  db: Ledger,
+  root: string,
+): { id: string; goal: string }[] {
+  const waiting: { id: string; goal: string }[] = [];
+  for (const id of listIds(root)) {
+    const accepted = db
+      .query<{ n: number }, { repo: string; id: string }>(
+        "SELECT COUNT(*) AS n FROM verdicts WHERE repo = $repo AND target_kind = 'handoff' AND target = $id",
+      )
+      .get({ repo: root, id });
+    if (accepted && accepted.n > 0) continue;
+    if (untrustedReason(db, root, id)) continue;
+    syncOutsideEdits(ctx, db, root, id);
+    const h = db
+      .query<{ to_run: number | null }, { repo: string; id: string }>(
+        "SELECT to_run FROM handoffs WHERE repo = $repo AND id = $id",
+      )
+      .get({ repo: root, id });
+    if (getRun(db, h?.to_run ?? null)) continue;
+    waiting.push({ id, goal: String(loadPacket(root, id)?.data?.goal ?? "") });
+  }
+  return waiting;
+}
+
 /** The run a person's "Prepare" should credit: the latest agent run seen in this repo. */
 export function latestRepoRun(db: Ledger, root: string): RunRow | null {
   return db
     .query<RunRow, { repo: string }>(
       `SELECT runs.* FROM runs JOIN (
-         SELECT run_id, committed AS at FROM commits WHERE repo = $repo AND run_id IS NOT NULL
-         UNION ALL
          SELECT run_id, recorded AS at FROM test_results WHERE repo = $repo AND run_id IS NOT NULL
        ) seen ON seen.run_id = runs.id
        WHERE runs.vendor != 'unknown'
@@ -178,20 +203,11 @@ export function latestRepoRun(db: Ledger, root: string): RunRow | null {
     .get({ repo: root });
 }
 
-function filesTouched(db: Ledger, root: string, runId: number | null): string[] {
-  const files = new Set(dirtyFiles(root));
-  if (runId !== null) {
-    const rows = db
-      .query<{ path: string }, { run: number; repo: string }>(
-        "SELECT DISTINCT path FROM writes WHERE run_id = $run AND repo = $repo ORDER BY path",
-      )
-      .all({ run: runId, repo: root });
-    for (const r of rows) files.add(r.path);
-  }
-  return [...files].sort();
+function filesTouched(root: string): string[] {
+  return dirtyFiles(root).sort();
 }
 
-export type WriteResult =
+type WriteResult =
   | {
       ok: true;
       id: string;
@@ -230,7 +246,7 @@ export function createPacket(
       model: run?.model ?? "unknown",
       session: run?.session_id ?? "unknown",
     },
-    files_touched: filesTouched(db, root, run?.id ?? null),
+    files_touched: filesTouched(root),
     rev: 1,
     created: now,
     updated: now,

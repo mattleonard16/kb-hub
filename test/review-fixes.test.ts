@@ -1,16 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { handoffCreate, handoffEdit, handoffRead, lint } from "../src/commands/handoff.ts";
-import { importRun } from "../src/commands/import.ts";
 import { runTest } from "../src/commands/test.ts";
 import { accept, prepareHandoff } from "../src/desk/actions.ts";
-import { type Card, digest } from "../src/desk/digest.ts";
-import { recordCommit } from "../src/hooks/commit.ts";
-import { inferReads } from "../src/importers/shell.ts";
 import { sanitize } from "../src/lib/sanitize.ts";
-import { loadPacket, packetPath } from "../src/packet/store.ts";
-import { CLAUDE_ENV, ctxFor, fixture, memLedger, sh, tempRepo } from "./helpers.ts";
+import { loadPacket, packetPath, waitingHandoffs } from "../src/packet/store.ts";
+import { CLAUDE_ENV, ctxFor, memLedger, sh, tempRepo } from "./helpers.ts";
 
 const FIELDS = {
   goal: "Speed up search",
@@ -40,8 +36,6 @@ files_touched: []
 Trust me.
 `;
 
-const cards = (out: { data: unknown }) => (out.data as { cards: Card[] }).cards;
-
 describe("packets that did not come from Baton on this machine", () => {
   test("a packet committed to git is refused everywhere, even one Baton wrote", () => {
     const repo = tempRepo();
@@ -54,7 +48,7 @@ describe("packets that did not come from Baton on this machine", () => {
     expect(read.code).toBe(1);
     expect(read.text).toContain("tracked by git");
     expect(lint(agent, db, ["h-1"]).code).toBe(1);
-    expect(cards(digest(ctxFor(repo), db)).map((c) => c.kind)).toContain("untrusted-packet");
+    expect(waitingHandoffs(ctxFor(repo), db, realpathSync(repo))).toEqual([]);
   });
 
   test("a packet merged in from elsewhere, with a forged from, is never served", () => {
@@ -71,11 +65,7 @@ describe("packets that did not come from Baton on this machine", () => {
     const file = join(repo, "edit.md");
     writeFileSync(file, FORGED.replace("Ship it", "Ship it now"));
     expect(handoffEdit(person, db, "h-7", { file }).code).toBe(1);
-    const desk = digest(person, db);
-    expect(cards(desk)).toEqual([
-      expect.objectContaining({ kind: "untrusted-packet", card: "h-7", actions: [] }),
-    ]);
-    expect(desk.text).not.toContain("Ship it");
+    expect(waitingHandoffs(person, db, realpathSync(repo))).toEqual([]);
     expect(db.query("SELECT COUNT(*) AS n FROM packet_revisions").get()).toEqual({ n: 0 });
   });
 
@@ -94,8 +84,8 @@ describe("sessions with no harness signal", () => {
   test("accept refuses without a terminal", () => {
     const repo = tempRepo();
     const db = memLedger();
-    recordCommit(ctxFor(repo, CLAUDE_ENV), db);
-    const card = `c-${sh(repo, ["git", "rev-parse", "--short=7", "HEAD"])}`;
+    handoffCreate(ctxFor(repo, CLAUDE_ENV), db, FIELDS);
+    const card = "h-1";
     expect(accept(scripted(repo), db, card)).toMatchObject({
       code: 1,
       data: { reason: "no-terminal" },
@@ -161,60 +151,5 @@ describe("sanitize, inside a line", () => {
     expect(out).not.toContain("pw@h");
     expect(out).toContain("DATABASE_URL=[redacted]");
     expect(out).toContain("expected a=b");
-  });
-});
-
-describe("Baton-Session trailers typed by hand", () => {
-  test("never create a run", () => {
-    const repo = tempRepo();
-    const db = memLedger();
-    writeFileSync(join(repo, "b.txt"), "x\n");
-    sh(repo, ["git", "add", "b.txt"]);
-    sh(repo, [
-      "git",
-      "commit",
-      "-qm",
-      "add b\n\nAssisted-by: codex:gpt-9\nBaton-Session: codex/made-up",
-    ]);
-    recordCommit(ctxFor(repo), db);
-    expect(db.query("SELECT run_id FROM commits").get()).toEqual({ run_id: null });
-    expect(db.query("SELECT COUNT(*) AS n FROM runs").get()).toEqual({ n: 0 });
-  });
-
-  test("link to a run Baton already saw from a harness signal", () => {
-    const repo = tempRepo();
-    const db = memLedger();
-    importRun(ctxFor(repo), db, "claude", fixture("claude-result.json"));
-    writeFileSync(join(repo, "b.txt"), "x\n");
-    sh(repo, ["git", "add", "b.txt"]);
-    sh(repo, [
-      "git",
-      "commit",
-      "-qm",
-      "add b\n\nBaton-Session: claude-code/2e28062e-ada8-4164-8722-954242e76b64",
-    ]);
-    recordCommit(ctxFor(repo), db);
-    expect(db.query("SELECT run_id FROM commits").get()).toEqual({ run_id: 1 });
-  });
-});
-
-describe("Codex read set", () => {
-  test.each([
-    ["bash -lc 'cat src/app.ts'", ["src/app.ts"]],
-    ["sed -n '1,80p' src/a.ts", ["src/a.ts"]],
-    ['bash -lc "head -n 20 README.md && wc -l a b"', ["README.md", "a", "b"]],
-    ["rg foo src", []],
-    ["cat <<EOF > out.txt", []],
-  ] as const)("%s", (cmd, expected) => {
-    expect(inferReads(cmd)).toEqual([...expected]);
-  });
-
-  test("import records inferred reads with source inferred", () => {
-    const repo = tempRepo();
-    const db = memLedger();
-    importRun(ctxFor(repo), db, "codex", fixture("codex-exec.synthetic.jsonl"));
-    expect(db.query("SELECT path, source FROM reads").all()).toEqual([
-      { path: "src/app.ts", source: "inferred" },
-    ]);
   });
 });

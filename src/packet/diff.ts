@@ -1,5 +1,5 @@
 /** A line diff from the longest common subsequence. Packets are small, so O(n*m) is fine. */
-export type DiffLine = { op: " " | "-" | "+"; line: string };
+type DiffLine = { op: " " | "-" | "+"; line: string };
 
 export function diffLines(before: string, after: string): DiffLine[] {
   const a = before.split("\n");

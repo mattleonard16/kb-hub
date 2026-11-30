@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { Ledger } from "../ledger/db.ts";
-import { type Ctx, invalid, type Outcome, ok, UsageError } from "../lib/context.ts";
+import { type Ctx, invalid, isPerson, type Outcome, ok, UsageError } from "../lib/context.ts";
 import { parsePacketText } from "../packet/format.ts";
 import {
   applyEdit,
@@ -14,6 +14,7 @@ import {
   syncOutsideEdits,
   untrustedReason,
 } from "../packet/store.ts";
+import { recordVerb } from "../verbs/store.ts";
 import { requireRoot } from "./root.ts";
 
 export type CreateFlags = {
@@ -144,7 +145,7 @@ export function handoffList(ctx: Ctx, db: Ledger): Outcome {
   return ok(rows, text);
 }
 
-export type EditOpts = { file?: string | undefined; editor?: string | undefined };
+type EditOpts = { file?: string | undefined; editor?: string | undefined };
 
 /**
  * The redline flow. Opens the packet in $EDITOR (or applies `--file`), then records the saved
@@ -199,6 +200,7 @@ export function handoffEdit(
   if (existsSync(scratch)) rmSync(scratch);
   if (!result.changed)
     return ok({ ok: true, id, rev: result.rev, changed: false }, `baton: ${id} unchanged`);
+  if (isPerson(ctx)) recordVerb(db, root, "edit", "", ctx.now());
   return ok(
     { ok: true, id, rev: result.rev, changed: true },
     `baton: saved ${id} rev ${result.rev}. The next agent sees your changes at the top of the packet.`,

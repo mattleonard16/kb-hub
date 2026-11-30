@@ -1,21 +1,19 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type HookResult, installHooks } from "../hooks/install.ts";
 import { type Ctx, type Outcome, ok } from "../lib/context.ts";
 import { requireRoot } from "./root.ts";
 
-/** Local-only by default: packets and review notes never travel through git. */
-export const IGNORED = [".baton/handoffs/", ".baton/reviews/"];
+/** Local-only by default: packets never travel through git. */
+export const IGNORED = [".baton/handoffs/"];
 
-export const SECTION_START = "<!-- baton:start -->";
-export const SECTION_END = "<!-- baton:end -->";
+const SECTION_START = "<!-- baton:start -->";
+const SECTION_END = "<!-- baton:end -->";
 
 export const AGENT_SECTION = `${SECTION_START}
 ## Baton (working with other agents)
 
-This repo uses Baton to hand work between agents (Claude Code, Codex) and to keep score. Baton never runs you; the person does.
+This repo uses Baton to hand work between agents (Claude Code, Codex) and to keep score. Baton starts an agent only when the person asks.
 
-- **Start of session:** run \`baton digest --json\` to see recent commits, failing tests, claims and waiting handoffs.
 - **If the person points you at a packet** (\`.baton/handoffs/h-N.md\`): run \`baton handoff read h-N\`. Read the "Changes ... since the last revision" block first: it is the person's redline. Never retry anything listed in \`dead_ends\`.
 - **Run tests through Baton:** \`baton test -- <your test command>\`, so the result is recorded against this commit and your session.
 - **Handing off:** \`baton handoff create --goal ... --acceptance ... --next ... --observation ... [--verify <cmd>] [--dead-end ...]\`, then \`baton lint\`. Baton fills in \`base_commit\`, \`dirty\`, \`from\` and \`files_touched\`; do not write those.
@@ -46,13 +44,10 @@ function importsAgents(text: string): boolean {
   return /^@AGENTS\.md\s*$/m.test(text);
 }
 
-export type InitResult = { gitignore: string[]; hooks: HookResult[]; instructions: string[] };
+type InitResult = { gitignore: string[]; instructions: string[] };
 
-/** `baton init`: .baton/, .gitignore entries, git hooks and the agent instructions. */
-export function init(
-  ctx: Ctx,
-  opts: { hooks?: boolean; batonCmd?: string | undefined } = {},
-): Outcome {
+/** `baton init`: .baton/, .gitignore entries and the agent instructions. */
+export function init(ctx: Ctx): Outcome {
   const root = requireRoot(ctx);
   mkdirSync(join(root, ".baton", "handoffs"), { recursive: true });
 
@@ -67,8 +62,6 @@ export function init(
       `${gi}${prefix}# Baton: local-only handoff packets\n${added.join("\n")}\n`,
     );
   }
-
-  const hooks = opts.hooks === false ? [] : installHooks(root, opts.batonCmd);
 
   const instructions: string[] = [];
   const agentsPath = join(root, "AGENTS.md");
@@ -87,16 +80,9 @@ export function init(
     }
   }
 
-  const result: InitResult = { gitignore: added, hooks, instructions };
+  const result: InitResult = { gitignore: added, instructions };
   const lines = ["baton: initialized"];
   if (added.length) lines.push(`  .gitignore: added ${added.join(", ")}`);
-  for (const h of hooks) {
-    lines.push(
-      h.status === "skipped-foreign"
-        ? `  hook ${h.hook}: an existing hook is not Baton's, left alone. Add \`baton hook ${h.hook} "$@"\` to it by hand.`
-        : `  hook ${h.hook}: ${h.status}`,
-    );
-  }
   lines.push(`  agent instructions: ${instructions.join(", ")}`);
   return ok(result, lines.join("\n"));
 }
