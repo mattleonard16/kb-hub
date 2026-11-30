@@ -32,6 +32,18 @@ Then, day to day:
 
 While an inbox test runs, wait for its result before quitting with `q`, or press Ctrl-C to stop the test and quit. Interruptions leave the test result empty.
 
+## First real handoff (practice repo)
+
+```sh
+bun link                                  # once, in this repo: puts `baton` on your PATH for agents too
+bun run sandbox ~/code/baton-sandbox      # small practice repo with a two-part task, already `baton init`ed
+```
+
+1. In `~/code/baton-sandbox`, ask Claude Code: "Do parts 1 and 2 of TASK.md, commit, then write a handoff for part 3 with `baton handoff create`."
+2. Run `baton handoff edit h-1`: strike an approach with `~~...~~` or tighten an acceptance criterion, and save.
+3. Start Codex on it with `baton run --handoff h-1` (or `baton tui`), or tell Codex yourself: "Run `baton handoff read h-1` and continue from the packet."
+4. Run `baton start`: once Codex has read the packet, h-1 no longer shows as waiting.
+
 ## Where things live
 
 - `.baton/handoffs/` in each repo: packets and their revision history. **Gitignored by default.** Baton only serves packets it wrote on this machine, so a packet committed to git (say, in someone else's branch) is refused, whatever it claims.
