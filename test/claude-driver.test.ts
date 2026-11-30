@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type ClaudeOptions, ClaudeSession } from "../src/drivers/claude";
 import type { AgentEvent } from "../src/drivers/types";
 import { assistant, FakeClaude, initMessage, resultMessage, toolResult } from "./fake-claude";
@@ -125,6 +125,80 @@ describe("claude driver: start", () => {
     const { session, fake } = makeSession(new FakeClaude(), { resumeSessionId: "sess-9" });
     await session.start();
     expect(fake.options?.resume).toBe("sess-9");
+  });
+});
+
+describe("claude driver: project instructions", () => {
+  const files = {
+    "CLAUDE.md": "PROJECT-RULES",
+    ".claude/rules/api.md": '---\npaths:\n  - "src/**/*.ts"\n---\nAPI-RULE-BODY',
+  };
+
+  async function started() {
+    const s = makeSession();
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(s.dir, name)), { recursive: true });
+      writeFileSync(join(s.dir, name), text);
+    }
+    await s.session.start();
+    const root = realpathSync(s.dir);
+    const gate = async (tool_name: string, tool_input: Record<string, unknown>, id: string) =>
+      (await s.fake.hook("PreToolUse", { tool_name, tool_use_id: id, tool_input }))
+        .hookSpecificOutput;
+    return { ...s, root, gate };
+  }
+
+  test("CLAUDE.md goes into the system prompt and settingSources stays empty", async () => {
+    const { fake } = await started();
+    expect(fake.options?.settingSources).toEqual([]);
+    expect(fake.options?.systemPrompt).toMatchObject({ type: "preset", preset: "claude_code" });
+    const prompt = fake.options?.systemPrompt;
+    const append = typeof prompt === "object" && "append" in prompt ? (prompt.append ?? "") : "";
+    expect(append).toContain("Contents of CLAUDE.md:\nPROJECT-RULES");
+    expect(append).toContain("-> .claude/rules/api.md");
+    expect(append).not.toContain("API-RULE-BODY");
+  });
+
+  test("a skipped instruction file is a notice to the person, not a failure", async () => {
+    const s = makeSession();
+    writeFileSync(join(s.dir, "CLAUDE.md"), "@../outside.md\nPROJECT-RULES");
+    const events: AgentEvent[] = [];
+    s.session.onEvent((event) => events.push(event));
+    await s.session.start();
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
+    expect(events).toContainEqual({
+      type: "notice",
+      message: "Project instructions not loaded: ../outside.md (outside the repo)",
+    });
+  });
+
+  test("a repo with no instructions still sends the claude_code preset, with no append", async () => {
+    const { session, fake } = makeSession();
+    await session.start();
+    expect(fake.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
+  });
+
+  test("a read of a matching path adds the rule once and decides nothing", async () => {
+    const { gate, root } = await started();
+    const first = await gate("Read", { file_path: join(root, "src/a.ts") }, "t1");
+    expect(first?.additionalContext).toContain("API-RULE-BODY");
+    expect(first?.permissionDecision).toBeUndefined();
+    const second = await gate("Read", { file_path: join(root, "src/b.ts") }, "t2");
+    expect(second?.additionalContext).toBeUndefined();
+  });
+
+  test("every other tool still asks, with or without a rule, and never allows", async () => {
+    const { gate, root } = await started();
+    const edited = await gate("Edit", { file_path: join(root, "src/a.ts") }, "t1");
+    expect(edited?.permissionDecision).toBe("ask");
+    expect(edited?.additionalContext).toContain("API-RULE-BODY");
+    for (const [tool, input] of [
+      ["Write", { file_path: join(root, "src/c.ts") }],
+      ["Bash", { command: "ls" }],
+      ["Edit", { file_path: join(root, "README.md") }],
+    ] as const) {
+      expect((await gate(tool, input, `x-${tool}`))?.permissionDecision).toBe("ask");
+    }
   });
 });
 

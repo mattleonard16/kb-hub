@@ -219,6 +219,9 @@ export class LiveSessions {
       case "turn-completed":
         this.finish(live, event.status);
         return;
+      case "notice":
+        this.o.onNotice(event.message);
+        return;
       case "error":
         this.o.onNotice(event.message);
         if (CHILD_EXITED.test(event.message)) this.finish(live, "failed");

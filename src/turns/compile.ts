@@ -85,6 +85,7 @@ function clipInput(input: TurnInput): TurnInput {
     case "approval-requested":
       return { ...input, summary: clip(input.summary, MAX_SUMMARY), raw: null };
     case "error":
+    case "notice":
       return { ...input, message: clip(input.message, MAX_ERROR) };
     default:
       return input;

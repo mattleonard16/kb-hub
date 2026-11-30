@@ -58,7 +58,9 @@ export class FakeClaude {
         });
       }
     }
-    return out as { hookSpecificOutput?: { permissionDecision?: string } };
+    return out as {
+      hookSpecificOutput?: { permissionDecision?: string; additionalContext?: string };
+    };
   }
 
   async tool(

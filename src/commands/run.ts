@@ -2,7 +2,15 @@ import type { AgentEvent, AgentSession } from "../drivers/types.ts";
 import { ensureRun, type Ledger } from "../ledger/db.ts";
 import { type Ctx, invalid, isPerson, type Outcome, ok, UsageError } from "../lib/context.ts";
 import { isHandoffId } from "../packet/store.ts";
-import { answerable, answerLine, type Gate, gateLine, menuFor, pressKey } from "../run/gates.ts";
+import {
+  answerable,
+  answerLine,
+  type Gate,
+  gateLine,
+  menuFor,
+  pressKey,
+  visible,
+} from "../run/gates.ts";
 import {
   type Driver,
   definedEnv,
@@ -69,6 +77,7 @@ function describe(event: AgentEvent): string[] {
     case "agent-message":
       return event.text.split("\n").map((l) => `  ${l}`);
     case "error":
+    case "notice":
       return [`  ! ${event.message}`];
     case "turn-completed": {
       const tokens = event.usage ? `, ${event.usage.totalTokens} tokens` : "";
@@ -255,7 +264,7 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
           failed = "the turn was cancelled at a request Baton cannot answer";
         continue;
       }
-      for (const l of describe(event)) say(l);
+      for (const l of describe(event)) say(visible(l.replaceAll("\t", "  ")));
       if (event.type === "session-started") {
         summary.session = event.sessionId;
         summary.model = event.model;
@@ -293,5 +302,5 @@ export async function runAgent(ctx: Ctx, db: Ledger, args: RunArgs, io?: RunIo):
   const data = { ...summary, events: lines };
   if (failed === undefined && summary.status === "completed") return ok(data, "");
   const reason = failed ?? `turn ${summary.status ?? "did not complete"}`;
-  return invalid({ ...data, ok: false, error: reason }, `baton: ${reason}`);
+  return invalid({ ...data, ok: false, error: reason }, `baton: ${visible(reason)}`);
 }

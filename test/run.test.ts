@@ -5,7 +5,7 @@ import { run } from "../src/cli.ts";
 import { type RunArgs, runAgent } from "../src/commands/run.ts";
 import { ClaudeSession } from "../src/drivers/claude.ts";
 import { UsageError } from "../src/lib/context.ts";
-import { FakeClaude } from "./fake-claude.ts";
+import { assistant, FakeClaude, initMessage, resultMessage } from "./fake-claude.ts";
 import { CLAUDE_ENV, CODEX_ENV, ctxFor, fixture, memLedger, tempDir, tempRepo } from "./helpers.ts";
 
 const dirs: string[] = [];
@@ -244,6 +244,19 @@ describe("baton run --driver claude", () => {
     );
     expect(outcome.code).toBe(1);
     expect(outcome.text).toContain("cannot find claude on PATH");
+  });
+
+  test("agent text reaches the terminal escaped, so it cannot clear or redraw the screen", async () => {
+    const esc = String.fromCharCode(27);
+    const fake = new FakeClaude();
+    fake.turn = async (f) => {
+      f.emit(initMessage());
+      f.emit(assistant([{ type: "text", text: `hi${esc}[2J` }]));
+      f.emit(resultMessage());
+    };
+    const { lines } = await runClaude([], fake);
+    expect(lines).toContain("  hi\\x1b[2J");
+    expect(lines.join("\n")).not.toContain(esc);
   });
 
   test("a Claude run prints the session, the gate, the answer sent and the completion", async () => {

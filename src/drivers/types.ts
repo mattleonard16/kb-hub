@@ -34,7 +34,9 @@ export type AgentEvent =
       reason: string;
     }
   | { type: "turn-completed"; turnId: string; status: string; usage?: TokenUsage }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  /** Something the person should know that does not fail the turn. */
+  | { type: "notice"; message: string };
 
 export type AgentEventListener = (event: AgentEvent) => void;
 

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import type {
   CanUseTool,
   HookCallback,
@@ -12,6 +12,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { EventHub, errorText } from "./events";
+import { type Instructions, loadInstructions, scopedContext } from "./instructions";
 import type {
   AgentEvent,
   AgentEventListener,
@@ -112,7 +113,13 @@ const resultMessage = z
       .optional(),
   })
   .loose();
-const hookInput = z.object({ tool_name: z.string(), tool_use_id: z.string() }).loose();
+const hookInput = z
+  .object({
+    tool_name: z.string(),
+    tool_use_id: z.string(),
+    tool_input: z.record(z.string(), z.unknown()).optional().catch(undefined),
+  })
+  .loose();
 
 type Pending = {
   input: Record<string, unknown>;
@@ -130,11 +137,16 @@ const deny = (message: string, interrupt: boolean): PermissionResult => ({
   interrupt,
 });
 
-const preToolUse = (permissionDecision: "ask" | "deny", reason: string): HookJSONOutput => ({
+const preToolUse = (
+  permissionDecision: "ask" | "deny",
+  reason: string,
+  additionalContext?: string,
+): HookJSONOutput => ({
   hookSpecificOutput: {
     hookEventName: "PreToolUse",
     permissionDecision,
     permissionDecisionReason: reason,
+    ...(additionalContext ? { additionalContext } : {}),
   },
 });
 
@@ -182,6 +194,14 @@ function summarize(toolName: string, input: Record<string, unknown>): string {
 function pathOf(input: Record<string, unknown>): string | undefined {
   if (typeof input.file_path === "string") return input.file_path;
   return typeof input.notebook_path === "string" ? input.notebook_path : undefined;
+}
+
+// Glob and Grep name a search root in `path`; it counts only as a place the rule can match.
+function targetPath(toolName: string, input: Record<string, unknown>): string | undefined {
+  const path = pathOf(input);
+  if (path) return path;
+  const search = toolName === "Glob" || toolName === "Grep";
+  return search && typeof input.path === "string" ? input.path : undefined;
 }
 
 function realCwd(cwd: string): string {
@@ -254,6 +274,9 @@ export class ClaudeSession implements AgentSession {
   private closing = false;
   private refusal: string | undefined;
   private stderrTail = "";
+  private instructions: Instructions = { append: "", scoped: [], skipped: [], root: "" };
+  /** Scoped rule files already sent to the model in this session. */
+  private readonly sentRules = new Set<string>();
 
   constructor(private readonly options: ClaudeOptions) {}
 
@@ -271,6 +294,21 @@ export class ClaudeSession implements AgentSession {
     const run = this.options.query ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
     // close() can run while the SDK loads; spawning after it would leave a child nobody closes.
     if (this.closing) throw new Error("session closed before it started");
+    // settingSources is empty, so Claude Code reads no CLAUDE.md. Baton loads it in memory.
+    try {
+      this.instructions = loadInstructions(cwd);
+    } catch (error) {
+      this.emit({
+        type: "notice",
+        message: `Could not load project instructions: ${errorText(error)}`,
+      });
+    }
+    const { skipped } = this.instructions;
+    if (skipped.length > 0) {
+      const list = skipped.map((skip) => `${skip.path} (${skip.reason})`).join(", ");
+      this.emit({ type: "notice", message: `Project instructions not loaded: ${list}` });
+    }
+    const { append } = this.instructions;
     const query = run({
       prompt: this.inbox,
       options: {
@@ -280,6 +318,7 @@ export class ClaudeSession implements AgentSession {
         // The person's settings files hold allow rules, a default mode and hooks. Each of
         // them can answer a gate before canUseTool runs.
         settingSources: [],
+        systemPrompt: { type: "preset", preset: "claude_code", ...(append ? { append } : {}) },
         permissionMode: "default",
         disallowedTools: DISALLOWED,
         hooks: {
@@ -358,11 +397,23 @@ export class ClaudeSession implements AgentSession {
   }
 
   private readonly gateHook: HookCallback = async (input) => {
-    const { tool_name } = hookInput.parse(input);
+    const { tool_name, tool_input } = hookInput.parse(input);
     if (this.refusal) return preToolUse("deny", this.refusal);
-    if (READ_ONLY.has(tool_name)) return {};
-    return preToolUse("ask", "Baton sends every tool call to the person");
+    // Context never changes a decision: reads stay undecided and the rest stay "ask".
+    const context = this.ruleContext(tool_name, tool_input ?? {});
+    if (READ_ONLY.has(tool_name))
+      return context
+        ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: context } }
+        : {};
+    return preToolUse("ask", "Baton sends every tool call to the person", context);
   };
+
+  private ruleContext(toolName: string, input: Record<string, unknown>): string | undefined {
+    const path = targetPath(toolName, input);
+    if (!path || !this.instructions.scoped.length) return undefined;
+    const { scoped, root } = this.instructions;
+    return scopedContext(scoped, root, resolve(this.options.cwd, path), this.sentRules);
+  }
 
   // A failed tool may still have done its work, so PostToolUseFailure is checked too. An
   // unreadable report is treated as a tool that ran without the person.

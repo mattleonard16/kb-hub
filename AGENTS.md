@@ -26,7 +26,7 @@ Every CLI command takes `--json`. Exit codes: 0 ok, 1 validation failed (includi
 | `src/cards/` | Card Store: gate and live cards in memory, turn, handoff and test cards in the ledger as paths, counts and status |
 | `src/verbs/` | The person's own actions per repo (tests, verdicts, edits, driver, resume), for the shortcut panel |
 | `src/tui/` | `baton tui`: pure reducer (`app.ts`) and renderer (`render.ts`), live sessions (`sessions.ts`), the terminal and key decoder (`screen.ts`) |
-| `src/drivers/` | One long-lived child process per agent session: line-delimited JSON-RPC peer, the Codex `app-server` driver, and the Claude Code driver (Agent SDK) |
+| `src/drivers/` | One long-lived child process per agent session: line-delimited JSON-RPC peer, the Codex `app-server` driver, and the Claude Code driver (Agent SDK); `instructions.ts` loads CLAUDE.md, @imports and .claude/rules in memory for it |
 | `src/packet/` | Packet schema (zod), file format, line diff, `~~strike~~` extraction, store with revisions |
 | `src/desk/` | accept and prepare actions |
 | `src/commands/` | init, start, run, tui, test, handoff, lint, status |
@@ -38,6 +38,7 @@ Every CLI command takes `--json`. Exit codes: 0 ok, 1 validation failed (includi
 - **A key answers only the gate the person chose.** In `baton tui` a new gate never takes the selection, a gate the selection fell to needs Enter first, and pasted text is one `paste` key that answers nothing. Agent text reaches the terminal only through `visible()`.
 - **Nothing else answers a gate.** Codex threads run with `approvalsReviewer: "user"`. The Claude Code driver loads no settings files (their allow rules, default mode and hooks approve calls before `canUseTool`), runs in `default` mode, sends every tool call but plain reads to `canUseTool` through a PreToolUse `ask` hook, and stops the turn if a tool runs without the person's answer.
 - **Claude Code runs on the person's plan sign-in.** The driver uses the `claude` on PATH, removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` from the child, and refuses any sign-in that is not a first-party Claude plan.
+- **Project instructions load in memory only.** The Claude Code driver keeps `settingSources: []`; `src/drivers/instructions.ts` reads CLAUDE.md (git root to cwd), its @imports and `.claude/rules`, each inside the git root and under a byte cap, into the system prompt. Scoped rules go out as `additionalContext`, which never carries a permission decision. Nothing is written to disk or the ledger.
 - **Identity comes from harness signals** (env vars set by Claude Code or Codex). Never add a flag or field that lets an agent type its vendor, model or session.
 - **`baton accept` is the person's verdict.** It runs only with no harness signal and a terminal attached. A session with no signal and no terminal is recorded as `unknown`, never as the person.
 - **Only packets Baton wrote on this machine are handoffs.** A packet tracked by git, or one with no ledger record, is refused by read, edit and lint.
